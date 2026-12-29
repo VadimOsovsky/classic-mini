@@ -2923,7 +2923,7 @@ workbox-broadcast-update@7.4.1:
   dependencies:
     workbox-core "7.4.1"
 
-workbox-build@^7.4.1:
+workbox-build@7.4.1, workbox-build@^7.4.1:
   version "7.4.1"
   resolved "https://registry.npmjs.org/workbox-build/-/workbox-build-7.4.1.tgz#b705d678dde0559d5e818cb6a9e9908668f792e1"
   integrity sha512-SDhxIvEAde9Gy/5w4Yo1Jh/M49Z0qE3q0oteyE8zGq0DScxFqVBcCtIXFuLtmtxRQZCMbf0prco4VyEu3KBQuw==
