@@ -80,7 +80,7 @@ export function expandGame(ctx: CanvasRenderingContext2D, art: Art, nav: Navigat
 // sys_thumbnail_icon uses actual PNG widths and 1 px horizontal spacing.
 // The Famicom set has several different box proportions in the same row.
 function thumbnails(art: Art, nav: Navigation) {
-  const thumbBottom = nav.layout.thumbBottom(!!nav.pointCode)
+  const { thumbBottom } = nav.layout
   let x = 0
   const strip = nav.games.map(game => {
     const image = art.cover(game, true)
@@ -100,8 +100,7 @@ function thumbnails(art: Art, nav: Navigation) {
 }
 
 export function carouselHit(art: Art, nav: Navigation, ms: number, x: number, y: number) {
-  const thumbBottom = nav.layout.thumbBottom(!!nav.pointCode)
-  const { stride, cardWidth, cardHeight, cardY } = nav.layout
+  const { stride, cardWidth, cardHeight, cardY, thumbBottom } = nav.layout
   if (Math.abs(y - cardY) < cardHeight / 2) {
     const center = nav.position(ms)
     const index = Math.round(center + (x - cx) / stride)

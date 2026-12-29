@@ -201,6 +201,9 @@ export class Menu {
     this.ctx.setTransform(width / 1280, 0, 0, height / this.height, 0, 0)
     this.ctx.imageSmoothingEnabled = false
     this.refreshAt = 0
+    // Resizing clears the bitmap. ResizeObserver runs after the animation
+    // frame, so repaint now without ticking input or starting a second loop.
+    if (this.frame !== undefined && !this.launch) this.drawMenu(performance.now())
     return true
   }
 
@@ -220,6 +223,16 @@ export class Menu {
     }
   }
 
+  private drawMenu(ms: number, scale = 1) {
+    const { ctx, art, nav } = this
+    const panel = this.panel ?? this.leavingPanel
+    if (!panel || panel.transitioning(ms)) {
+      this.hints = drawHome(ctx, art, nav, ms, undefined, this.erasure ? undefined : this.point, nav.slots, scale)
+      this.erasure?.(ctx, art, ms)
+    }
+    panel?.draw(ctx, ms, nav.layout.extra)
+  }
+
   private render = (ms: number) => {
     const { ctx, art, nav } = this
     if (this.leavingPanel?.closed(ms)) {
@@ -231,11 +244,7 @@ export class Menu {
     const panel = this.panel ?? this.leavingPanel
     if (ms >= this.refreshAt) {
       const progress = this.launch ? Math.max(0, Math.min(1, (ms - this.launch.at) / blackOutMs)) : 0
-      if (!panel || panel.transitioning(ms)) {
-        this.hints = drawHome(ctx, art, nav, ms, undefined, this.erasure ? undefined : this.point, nav.slots, 1 + progress)
-        this.erasure?.(ctx, art, ms)
-      }
-      panel?.draw(ctx, ms, nav.layout.extra)
+      this.drawMenu(ms, 1 + progress)
       if (this.launch && progress > 0) {
         if (nav.focus === 'games') expandGame(ctx, art, nav, ms, 1 + progress)
         ctx.save()

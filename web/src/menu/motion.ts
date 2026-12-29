@@ -23,7 +23,7 @@ export function slide(element: HTMLElement, frame: (progress: number) => Keyfram
 export const blackOutMs = 100
 const revealMs = 300
 
-export function fadeFromBlack(target: HTMLElement, delay: number) {
-  return target.animate([{ opacity: 0 }, { opacity: 1 }],
+export function fadeFromBlack(blackout: HTMLElement, delay: number) {
+  return blackout.animate([{ opacity: 1 }, { opacity: 0 }],
     { duration: revealMs, delay, easing: 'linear', fill: 'both' })
 }

@@ -20,6 +20,7 @@ let socket: WebSocket | undefined
 let retry: number | undefined
 let watchdog: number | undefined
 const canvas = document.querySelector('canvas')!
+const blackout = document.querySelector<HTMLElement>('#blackout')!
 const reset = document.querySelector<HTMLButtonElement>('#reset')!
 const disk = document.querySelector<HTMLButtonElement>('#disk')!
 let diskState: { pid: string, side: 'A' | 'B' } | undefined
@@ -50,7 +51,6 @@ let shownModel: string | undefined
 let reveal: Animation | undefined
 let transition: 'launch' | 'return' | 'black' | undefined
 let screenFade: Animation | undefined
-let pendingSize: [number, number] | undefined
 
 // Keep the socket state current even if the core answers before fade-out.
 // Only change the visible scene once both the animation and the core are ready.
@@ -78,7 +78,7 @@ function changeScene(next: Mode) {
     menu.beginLaunch(atBlack)
   } else if (mode === 'playing' && next === 'menu') {
     transition = 'return'
-    const fade = document.body.animate([{ opacity: 1 }, { opacity: 0 }],
+    const fade = blackout.animate([{ opacity: 0 }, { opacity: 1 }],
       { duration: blackOutMs, easing: 'linear', fill: 'forwards' })
     screenFade = fade
     fade.onfinish = () => { if (screenFade === fade) atBlack() }
@@ -87,7 +87,7 @@ function changeScene(next: Mode) {
 
 function finishReveal() {
   if (!reveal) return
-  canvas.style.opacity = ''
+  blackout.style.opacity = ''
   reveal.cancel()
   reveal = undefined
 }
@@ -98,13 +98,17 @@ function clearError() {
   if (menu) label.hidden = true
 }
 
+// Measure the visible grid before drawing the first frame. An observer entry
+// from the previous scene can still describe a hidden or differently sized canvas.
+function fitCanvas() {
+  const { width, height } = canvas.getBoundingClientRect()
+  const ratio = window.devicePixelRatio || 1
+  return menu?.resize(Math.round(width * ratio), Math.round(height * ratio))
+}
+
 function updateMenu(returning = false) {
   if (!menu) return
   if (transition && (transition !== 'black' || (mode !== 'menu' && mode !== 'playing'))) return
-  if (pendingSize) {
-    menu.resize(...pendingSize)
-    pendingSize = undefined
-  }
   const playing = mode === 'playing'
   // Keep the manual and the card tied to the same game, including on join.
   if (playing) {
@@ -138,10 +142,11 @@ function updateMenu(returning = false) {
   shownModel = label.dataset.state
   if (startup) {
     // Cover even the first paint, before the compositor samples the animation.
-    canvas.hidden = true
     finishReveal()
-    canvas.style.opacity = '0'
+    blackout.style.opacity = '1'
   }
+  canvas.hidden = false
+  fitCanvas()
   if (playing) {
     menu.showPlaying(reset, disk)
     if (preview === 'famicom' && menu.isDisk) diskState ??= { pid: 'preview', side: 'A' }
@@ -151,16 +156,15 @@ function updateMenu(returning = false) {
   // should only restore the loop, without replaying the opening cue.
   const delay = music(mode === 'menu', startup || returning)
   if (startup) {
-    const fade = fadeFromBlack(canvas, delay)
+    const fade = fadeFromBlack(blackout, delay)
     reveal = fade
     fade.onfinish = () => { if (reveal === fade) finishReveal() }
   }
-  canvas.hidden = false
   if (transition === 'black') {
     transition = undefined
     screenFade?.cancel()
     // The canvas and all touch controls emerge as one opaque scene.
-    const fade = fadeFromBlack(document.body, delay)
+    const fade = fadeFromBlack(blackout, delay)
     screenFade = fade
     fade.onfinish = () => {
       if (screenFade !== fade) return
@@ -187,7 +191,7 @@ function setMode(next: Mode, code?: string) {
   clearResetTimer()
   clearDiskTimer()
   diskState = undefined
-  // Fade the entire playing scene, including the pressed Reset button.
+  // Keep the playing controls in place until the screen is black.
   if (transition !== 'return') hidePlayingControls()
   manual?.close()
   manual = undefined
@@ -684,17 +688,9 @@ function cancelGesture() {
 }
 window.addEventListener('resize', cancelGesture)
 if (typeof ResizeObserver !== 'undefined') {
-  new ResizeObserver(([entry]) => {
-    if (!menu) return
-    const pixels = entry.devicePixelContentBoxSize?.[0]
-    const width = pixels?.inlineSize ?? Math.round(entry.contentRect.width * devicePixelRatio)
-    const height = pixels?.blockSize ?? Math.round(entry.contentRect.height * devicePixelRatio)
-    if (transition) {
-      pendingSize = [width, height]
-      return
-    }
-    if (mode !== 'menu' && mode !== 'playing') return
-    if (menu.resize(width, height)) {
+  new ResizeObserver(() => {
+    if (!menu || canvas.hidden || transition || (mode !== 'menu' && mode !== 'playing')) return
+    if (fitCanvas()) {
       cancelGesture()
       if (mode === 'playing') menu.showPlaying(reset, disk)
     }

@@ -21,13 +21,18 @@
         font-family: ClassicJP; font-weight: 500; font-display: swap;
         src: url('/fonts/mplus2/medium.woff2') format('woff2');
       }
-      html { background: #000; color-scheme: dark; }
+      html { background: #000; color-scheme: dark; height: 100%; }
       body {
         margin: 0; height: 100vh; height: 100dvh; box-sizing: border-box;
         padding: env(safe-area-inset-top) env(safe-area-inset-right)
           env(safe-area-inset-bottom) env(safe-area-inset-left);
         display: grid; grid-template: 100% / 100%; place-items: center; container-type: size; overflow: hidden;
       }
+      @media (display-mode: standalone) {
+        body { height: 100%; }
+      }
+      /* Only this layer changes opacity. Keep the PWA grid and its controls in place. */
+      #blackout { position: fixed; inset: 0; z-index: 2; background: #000; opacity: 0; pointer-events: none; }
       body, button { font: 500 1rem/1.4 ClassicInter, ClassicJP, sans-serif; }
       main { font-size: clamp(18px, 2.4vw, 32px); color: #aaa; text-align: center; }
       body > canvas, main img {
@@ -71,7 +76,6 @@
         image-rendering: pixelated;
       }
       #disk[data-side="B"]::after { background-position-x: 100%; }
-      #disk:active { transform: translateY(10%); }
       #reset canvas {
         display: block; width: 100%; height: auto;
         pointer-events: none; image-rendering: pixelated;
@@ -87,7 +91,7 @@
       #reset:lang(ja) .label { position: relative; bottom: .04em; }
       #reset svg { width: 9.107143%; height: 50%; fill: #2bfffe; shape-rendering: crispEdges; }
       #reset:enabled:hover, #disk:enabled:hover { filter: brightness(1.12); }
-      #reset:active, #reset:disabled { transform: translateY(10%); }
+      #reset:enabled:active, #reset:disabled, #disk:enabled:active { filter: brightness(.85); }
       #reset:disabled, #disk:disabled { cursor: progress; }
       #reset[hidden], #disk[hidden] { pointer-events: none; }
       @media (prefers-reduced-motion: no-preference) {
@@ -181,6 +185,7 @@
         <img src="./src/standby-text.svg" alt="">
       </div>
     </div>
+    <div id="blackout" aria-hidden="true"></div>
     <canvas hidden width="1280" height="720" role="application" aria-label="Classic Mini"></canvas>
     <button hidden id="reset" type="button">
       <canvas width="560" height="120" aria-hidden="true"></canvas>

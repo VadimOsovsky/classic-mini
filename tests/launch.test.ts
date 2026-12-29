@@ -62,10 +62,24 @@ async function open(query: string) {
     image: undefined as HTMLImageElement | undefined,
     replaceChildren(image: HTMLImageElement) { this.image = image },
   }
-  const fades: { duration: number, delay: number, cancelled: boolean, onfinish?: () => void }[] = []
+  const fades: (KeyframeAnimationOptions & { frames: Keyframe[], cancelled: boolean, onfinish?: () => void })[] = []
+  const blackout = {
+    style: { opacity: '' },
+    animate(frames: Keyframe[], options: KeyframeAnimationOptions) {
+      assert.equal(canvas.hidden, false)
+      assert.equal(canvas.style.opacity, '')
+      if (this.style.opacity === '1') {
+        assert.equal(options.fill, 'both')
+        assert.deepEqual(frames, [{ opacity: 1 }, { opacity: 0 }])
+      }
+      const animation = { frames, ...options, cancelled: false, cancel() { this.cancelled = true } }
+      fades.push(animation)
+      return animation
+    },
+  }
   let resize: (entries: unknown[]) => void
   const canvas = Object.assign(new EventTarget(), {
-    hidden: true, name: '', lang: '', style: { opacity: '', filter: '' }, sprites: [] as string[],
+    hidden: true, width: 1280, height: 720, name: '', lang: '', style: { opacity: '', filter: '' }, sprites: [] as string[],
     rect: { left: 0, top: 0, width: 1280, height: 720 },
     resize(width: number, height: number) {
       const w = Math.min(width, height * 16 / 9)
@@ -73,23 +87,14 @@ async function open(query: string) {
       this.rect = { left: (width - w) / 2, top: (height - h) / 2, width: w, height: h }
       resize([{ devicePixelContentBoxSize: [{ inlineSize: Math.round(w * 2), blockSize: Math.round(h * 2) }] }])
     },
-    getBoundingClientRect() { return this.rect },
+    getBoundingClientRect() { return this.hidden ? { width: 0, height: 0 } : this.rect },
     setPointerCapture() {},
-    animate(frames: Keyframe[], options: {duration: number, delay: number, fill: string}) {
-      assert.equal(this.hidden, true)
-      assert.equal(this.style.opacity, '0')
-      assert.equal(options.fill, 'both')
-      assert.deepEqual(frames, [{ opacity: 0 }, { opacity: 1 }])
-      const animation = { ...options, cancelled: false, cancel() { this.cancelled = true } }
-      fades.push(animation)
-      return animation
-    },
     setAttribute(_: string, value: string) { this.name = value },
     getContext: () => new Proxy({ canvas, globalAlpha: 1 }, {
       get: (obj, key) => Reflect.get(obj, key) ?? (() => {}),
     }),
   })
-  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout })
+  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, devicePixelRatio: 2 })
   const standby = { hidden: true }
   const mute = Object.assign(new EventTarget(), {
     dataset: {} as Record<string, string>, ariaLabel: '',
@@ -128,7 +133,7 @@ async function open(query: string) {
     document: Object.assign(new EventTarget(), {
       baseURI: 'http://example.test/', hidden: false,
       querySelector: (tag: string) => tag === 'canvas' ? canvas : tag === 'dialog' ? dialog :
-        tag === '#standby' ? standby : tag === '#mute' ? mute :
+        tag === '#blackout' ? blackout : tag === '#standby' ? standby : tag === '#mute' ? mute :
         tag === '#reset' ? reset : tag === '#disk' ? disk : label,
       createElement: () => ({ style: { setProperty() {} } }),
     }),
@@ -138,7 +143,7 @@ async function open(query: string) {
     localStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
   })
   await import('../web/src/main.ts?' + query)
-  return { canvas, label, window, dialog, reset, disk, standby, mute, fades, tick: (ms: number) => frame?.(ms) }
+  return { canvas, label, window, dialog, reset, disk, standby, mute, blackout, fades, tick: (ms: number) => frame?.(ms) }
 }
 
 test('disk control follows the active session and flips only on acknowledgement', async t => {
@@ -180,16 +185,8 @@ test('disk control follows the active session and flips only on acknowledgement'
 
 test('Famicom keeps both Reset and flip disk visible until the return fade reaches black', async t => {
   storage.clear()
-  const { disk, reset, window } = await open('disk-return-fade')
-  const fades: { onfinish?: () => void }[] = []
+  const { disk, reset, window, fades } = await open('disk-return-fade')
   Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
-  Object.assign(document, { body: {
-    animate() {
-      const fade = { onfinish: undefined, cancel() {} }
-      fades.push(fade)
-      return fade
-    },
-  } })
   t.after(() => {
     window.dispatchEvent(new Event('pagehide'))
     Reflect.deleteProperty(globalThis, 'matchMedia')
@@ -633,35 +630,64 @@ test('screen Reset in a playing preview returns locally without contacting the c
   window.dispatchEvent(new Event('pagehide'))
 })
 
+test('tablet scenes use the current grid before reveal and redraw in the same resize callback', async t => {
+  const { window, canvas, reset, fades, tick } = await open('tablet-fade')
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  await Promise.resolve()
+  canvas.resize(1180, 820)
+  ws.receive('menu')
+  const size = () => [canvas.width, canvas.height]
+  assert.deepEqual(size(), [2360, 1640])
+  assert.equal(fades.length, 1)
+  canvas.sprites.length = 0
+  canvas.resize(1180, 776)
+  assert.deepEqual(size(), [2360, 1552])
+  assert.ok(canvas.sprites.includes('game_card_active.png'))
+  press(ws, PAD_A)
+  ws.receive('playing ' + canvas.name)
+  canvas.resize(1024, 768)
+  assert.deepEqual(size(), [2360, 1552])
+  tick(performance.now() + 120)
+  assert.deepEqual(size(), [2048, 1536])
+  assert.ok(!reset.hidden)
+  reset.click()
+  ws.receive('menu')
+  canvas.resize(1180, 820)
+  assert.deepEqual(size(), [2048, 1536])
+  fades.at(-1)!.onfinish!()
+  assert.deepEqual(size(), [2360, 1640])
+  assert.ok(reset.hidden)
+})
+
 test('launch and Reset swap the playing controls and suspend point only at black', async t => {
   const count = sockets.length
-  const { window, canvas, reset, tick } = await open('?preview=nes&test=black')
-  const fades = []
+  const { window, canvas, reset, tick, fades } = await open('?preview=nes&test=black')
+  const startup = fades.shift()!
   Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
-  Object.assign(document, { body: {
-    animate(frames, options) {
-      const fade = { frames, ...options, cancel() { this.cancelled = true } }
-      fades.push(fade)
-      return fade
-    },
-  } })
   t.after(() => {
     window.dispatchEvent(new Event('pagehide'))
     Reflect.deleteProperty(globalThis, 'matchMedia')
   })
   const launch = () => window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'Enter' }))
   launch()
+  assert.ok(startup.cancelled)
   tick(performance.now() + 50)
   assert.ok(reset.hidden)
   assert.equal(fades.length, 0)
   tick(performance.now() + 110)
   assert.ok(!reset.hidden)
-  assert.deepEqual(fades[0].frames, [{ opacity: 0 }, { opacity: 1 }])
+  assert.deepEqual(fades[0].frames, [{ opacity: 1 }, { opacity: 0 }])
   assert.equal(fades[0].duration, 300)
   reset.click()
   assert.ok(!reset.hidden && reset.disabled)
   assert.equal(fades[0].cancelled, true)
-  assert.deepEqual(fades[1].frames, [{ opacity: 1 }, { opacity: 0 }])
+  assert.deepEqual(fades[1].frames, [{ opacity: 0 }, { opacity: 1 }])
   assert.equal(fades[1].duration, 100)
   launch()
   assert.ok(!canvas.sprites.includes('resume_card_float_home'))
@@ -687,16 +713,13 @@ test('launch and Reset swap the playing controls and suspend point only at black
 
 test('a late launch confirmation holds black and a rejected launch restores the carousel', async t => {
   storage.clear()
-  const { window, canvas, reset, label, tick } = await open('late-fade')
+  const { window, canvas, reset, label, tick, fades: reveals } = await open('late-fade')
   const ws = sockets.at(-1)!
   ws.receive('nes')
   ws.receive('menu')
   await Promise.resolve()
-  const reveals = []
+  reveals.shift() // Startup
   Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
-  Object.assign(document, { body: {
-    animate(frames) { reveals.push(frames); return { cancel() {} } },
-  } })
   t.after(() => {
     window.dispatchEvent(new Event('pagehide'))
     Reflect.deleteProperty(globalThis, 'matchMedia')
@@ -1347,7 +1370,7 @@ test('silent startup fades immediately and only repeats on a power cycle or mode
 
 test('joining a launch shows the running game without repeating the startup fade on RESET', async t => {
   storage.clear()
-  const { window, canvas, fades } = await open('return-fade')
+  const { window, canvas, fades, blackout } = await open('return-fade')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
   const ws = sockets.at(-1)!
   ws.receive('famicom')
@@ -1371,7 +1394,7 @@ test('joining a launch shows the running game without repeating the startup fade
   await Promise.resolve()
   assert.equal(fades.length, 1)
   assert.equal(canvas.hidden, false)
-  assert.equal(canvas.style.opacity, '0')
+  assert.equal(blackout.style.opacity, '1')
   ws.receive('off')
   assert.equal(canvas.hidden, true)
   assert.equal(fades[0].cancelled, true)
@@ -1380,9 +1403,9 @@ test('joining a launch shows the running game without repeating the startup fade
   await Promise.resolve()
   assert.equal(fades.length, 2)
   fades[0].onfinish!()
-  assert.equal(canvas.style.opacity, '0')
+  assert.equal(blackout.style.opacity, '1')
   fades[1].onfinish!()
-  assert.equal(canvas.style.opacity, '')
+  assert.equal(blackout.style.opacity, '')
   assert.equal(canvas.hidden, false)
 })
 
@@ -1547,16 +1570,9 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   assert.equal(active.size, 3)
   assert.deepEqual(starts.map(s => s.name), ['boot', 'home', 'cursor', 'boot', 'home', 'boot', 'home', 'cursor'])
 
-  const screens = []
+  const [startup] = fades.splice(0)
   Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
   t.after(() => Reflect.deleteProperty(globalThis, 'matchMedia'))
-  Object.assign(document, { body: {
-    animate(frames, options) {
-      const animation = { frames, ...options, cancel() {} }
-      screens.push(animation)
-      return animation
-    },
-  } })
   const code = canvas.name
   const now = performance.now()
   t.mock.method(performance, 'now', () => now)
@@ -1566,18 +1582,18 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   assert.ok(active.size > 0)
   tick(now + 100)
   assert.equal(active.size, 0)
-  assert.equal(screens.length, 0)
+  assert.equal(fades.length, 0)
   ws.receive('playing ' + code)
-  assert.equal(screens[0].duration, fades[0].duration)
-  assert.equal(screens[0].delay, 0)
+  assert.equal(fades[0].duration, startup.duration)
+  assert.equal(fades[0].delay, 0)
   ws.receive('point ' + code + ' 10 -')
   ws.receive('menu')
-  assert.equal(screens[1].duration, 100)
+  assert.equal(fades[1].duration, 100)
   assert.equal(active.size, 0)
-  screens[1].onfinish()
-  assert.equal(screens[2].duration, fades[0].duration)
-  assert.equal(screens[2].delay, fades[0].delay)
-  assert.equal(screens[2].easing, 'linear')
+  fades[1].onfinish!()
+  assert.equal(fades[2].duration, startup.duration)
+  assert.equal(fades[2].delay, startup.delay)
+  assert.equal(fades[2].easing, 'linear')
   assert.deepEqual(starts.slice(-2), starts.slice(0, 2))
   const played = starts.length
   ws.receive('menu')

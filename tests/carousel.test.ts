@@ -69,13 +69,32 @@ test('Famicom layout keeps the two clipped neighbours and native thumbnail spaci
   assert.equal(carouselHit(art, nav, 0, 141, 550), 1)
 })
 
+test('thumbnails keep the same baseline and touch targets across launch, Reset and late point updates', () => {
+  for (const model of ['nes', 'famicom'] as const) {
+    const { ctx, art, images, nav, draw } = scene(model)
+    for (const [w, h] of [[1280, 720], [1180, 730], [1180, 776], [1180, 800], [1180, 820], [1194, 834], [1024, 768]]) {
+      nav.layout = menuLayout(w, h)
+      images.length = 0
+      drawPlaying(ctx, art, nav)
+      const strip = images.slice(6)
+      assert.equal(strip.length, nav.games.length)
+      for (const code of [nav.games[0].code, nav.games[1].code, undefined]) {
+        nav.pointCode = code
+        draw(150)
+        assert.deepEqual(images.slice(6), strip)
+        strip.forEach(([, x, y], i) => assert.equal(carouselHit(art, nav, 150, x + 1, y + 1), i))
+      }
+    }
+  }
+})
+
 test('a long thumbnail strip follows the selection without scaling or losing touch targets', () => {
   const { ctx, art, images } = scene()
   const games = Array.from({ length: 120 }, (_, i) => ({
     code: String(i), title: String(i).padStart(3, '0'), players: 1,
   }))
   const nav = new Navigation('famicom', games, {}, menuLayout(1180, 820))
-  const bottom = nav.layout.thumbBottom(false)
+  const { thumbBottom: bottom } = nav.layout
   ctx.fillRect = () => assert.fail('the thumbnail strip has no frame or background')
   for (const index of [0, 60, 119, 0]) {
     nav.moveTo(index, 0)

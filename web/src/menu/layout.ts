@@ -22,10 +22,9 @@ export function menuLayout(width = 1280, height = 720) {
     cardLift: 69 - growth / 2,
     titleY: 178 + extra * 0.18,
     pointOffset,
-    // Reserve room below the strip for the temporary suspend point's wings.
-    thumbBottom: (pointVisible: boolean) => pointVisible
-      ? Math.max(cardY + 206 + growth / 2, Math.min(thumbBottom, 480 + extra + pointOffset))
-      : thumbBottom,
+    // Keep room for the wings even before the suspend point arrives.
+    // The playing backdrop and both sides of Reset share this baseline.
+    thumbBottom: Math.max(cardY + 206 + growth / 2, Math.min(thumbBottom, 480 + extra + pointOffset)),
     hintsY: 612 + extra - barInset - extra * 0.1,
   }
 }
