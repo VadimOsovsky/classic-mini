@@ -1422,6 +1422,7 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   const active = new Set<object>()
   const starts: { when: number, loop: boolean, name: string }[] = []
   let context!: AudioContext
+  let silentFrames = 0
   class AudioContext {
     state = 'running'
     onstatechange?: () => void
@@ -1432,6 +1433,8 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
       this.onstatechange?.()
     }
     currentTime = 23
+    sampleRate = 44100
+    createBuffer() { return { name: 'silence' } }
     decodeAudioData(name: string) { return { name, duration: name === 'boot' ? 87826 / 44100 : 1 } }
     createBufferSource() {
       return {
@@ -1439,6 +1442,7 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
         buffer: { name: '' },
         connect() {},
         start(when: number) {
+          if (this.buffer.name === 'silence') { silentFrames++; return }
           active.add(this)
           starts.push({ when, loop: this.loop, name: this.buffer.name })
         },
@@ -1447,13 +1451,20 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
     }
   }
   const originalFetch = globalThis.fetch
+  const session = { type: 'auto' }
+  Object.assign(navigator, { audioSession: session })
+  t.after(() => Reflect.deleteProperty(navigator, 'audioSession'))
+  const requests = new Map<string, number>()
   let finishHome!: () => void
   const homeReady = new Promise<void>(resolve => { finishHome = resolve })
   Object.assign(globalThis, {
     AudioContext,
     fetch: async (url: string) => {
-      if (url.endsWith('home.wav')) await homeReady
-      return { arrayBuffer: () => url.split('/').pop()!.split('.')[0] }
+      const name = url.split('/').pop()!.split('.')[0]
+      requests.set(name, (requests.get(name) ?? 0) + 1)
+      if (name === 'home' && requests.get(name) === 1) return { ok: false, status: 503 }
+      if (name === 'home') await homeReady
+      return { ok: true, arrayBuffer: () => name }
     },
   })
   t.after(() => {
@@ -1462,11 +1473,24 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   })
   const { window, fades, canvas, tick, standby, mute } = await open('audio')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
+  await t.test('touch before Wi-Fi connects retries the missing track without duplicating loads', async t => {
+    const warning = t.mock.method(console, 'warn', () => {})
+    window.dispatchEvent(new Event('touchend'))
+    assert.equal(silentFrames, 1)
+    assert.equal(session.type, 'playback')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(warning.mock.calls.length, 1)
+    assert.equal(requests.get('home'), 1)
+    assert.equal(starts.length, 0)
+  })
   const ws = sockets.at(-1)!
   ws.receive('off')
   assert.equal(standby.hidden, false)
   assert.equal(mute.dataset.muted, 'false')
   ws.receive('connecting')
+  assert.equal(requests.get('home'), 2)
+  assert.equal(requests.get('boot'), 1)
+  assert.equal(requests.get('cursor'), 1)
   assert.equal(standby.hidden, false)
   ws.receive('menu')
   assert.equal(active.size, 0)
@@ -1562,6 +1586,19 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   sockets.at(-1)!.receive('famicom')
   sockets.at(-1)!.receive('menu')
   assert.deepEqual(starts.slice(played).map(s => s.name), ['home'])
+
+  await t.test('a touch restores interrupted tablet audio without starting a second loop', async () => {
+    const count = starts.length
+    const frames = silentFrames
+    context.state = 'interrupted'
+    context.onstatechange!()
+    window.dispatchEvent(new Event('touchend'))
+    assert.equal(silentFrames, frames + 1)
+    await Promise.resolve()
+    assert.equal(context.state, 'running')
+    assert.equal(starts.length, count)
+    assert.equal(requests.get('home'), 2)
+  })
 
   await t.test('a blocked speaker unlocks silently and explicit mute survives taps and Reset', async () => {
     const live = sockets.at(-1)!

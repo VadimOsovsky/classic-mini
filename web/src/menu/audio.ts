@@ -3,7 +3,9 @@ import { assetRoot } from '../connection.ts'
 const names = ['cursor', 'click', 'cancel', 'ng', 'click_game', 'push', 'bounce', 'lock', 'unlock', 'smoke'] as const
 export type Effect = typeof names[number]
 const sounds = new Map<string, AudioBuffer>()
+const loading = new Set<string>()
 let audio: AudioContext | undefined
+let primed = false
 let muted = false
 let reportSound: ((enabled: boolean) => void) | undefined
 let intro: AudioBufferSourceNode | undefined
@@ -13,6 +15,7 @@ let playing = false
 let startWithIntro = false
 let bootMissing = false
 let homeAt: number | undefined
+let retryHome: ReturnType<typeof setTimeout> | undefined
 
 // Return the time until the first note, so the fade starts with the intro.
 // The larger home track may still be decoding when the pads become ready.
@@ -43,33 +46,64 @@ function playMusic(): number {
   return Math.max(0, (start - audio.currentTime) * 1000)
 }
 
-// Decode alongside the menu. A browser that allows autoplay can then
-// start the intro without a tablet tap, including on a physical Reset.
-export function prepareAudio() {
-  if (audio || typeof AudioContext === 'undefined') return
+// Use the media volume for menu audio on iPadOS, including standalone web apps.
+function playbackSession() {
   try {
-    audio = new AudioContext()
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
+    if (session && session.type !== 'playback') session.type = 'playback'
   } catch {
-    // Some browsers only allow creating the context inside a user gesture.
-    return
+    // Audio Session is optional. Web Audio also works without it.
   }
-  const context = audio
-  context.onstatechange = () => {
+}
+
+async function loadSound(context: AudioContext, name: string, retry = true) {
+  if (name === 'home') clearTimeout(retryHome)
+  loading.add(name)
+  try {
+    const response = await fetch(assetRoot + 'sounds/' + name + '.wav', {
+      signal: AbortSignal.timeout?.(30000),
+    })
+    if (!response.ok) throw Error('Audio HTTP ' + response.status)
+    const buffer = await context.decodeAudioData(await response.arrayBuffer())
+    sounds.set(name, buffer)
+  } catch (error) {
+    if (name === 'boot') bootMissing = true
+    if (retry && name === 'home') {
+      retryHome = setTimeout(() => {
+        if (audio === context && !muted) void loadSound(context, name, false)
+      }, 1500)
+    }
+    console.warn(name, error)
+  } finally {
+    loading.delete(name)
+  }
+  playMusic()
+}
+
+// A tap can come before the local gateway is reachable. Retry only missing
+// files on the next gesture or connection, even if the context already exists.
+export function prepareAudio() {
+  if (typeof AudioContext === 'undefined') return
+  if (!audio || audio.state === 'closed') {
+    try {
+      playbackSession()
+      audio = new AudioContext()
+    } catch {
+      return
+    }
+    intro = loop = undefined
+    effects.clear()
+    homeAt = undefined
+    primed = false
+    audio.onstatechange = () => {
+      if (audio?.state !== 'running') primed = false
+      reportSound?.(soundEnabled())
+      playMusic()
+    }
     reportSound?.(soundEnabled())
-    playMusic()
   }
-  reportSound?.(soundEnabled())
   for (const name of ['boot', 'home', ...names]) {
-    fetch(assetRoot + 'sounds/' + name + '.wav').then(r => r.arrayBuffer())
-      .then(data => context.decodeAudioData(data))
-      .then(buffer => { sounds.set(name, buffer); playMusic() })
-      .catch(error => {
-        if (name === 'boot') {
-          bootMissing = true
-          playMusic()
-        }
-        console.warn(name, error)
-      })
+    if (!sounds.has(name) && !loading.has(name)) void loadSound(audio, name)
   }
 }
 
@@ -77,9 +111,21 @@ export function prepareAudio() {
 export function unlock() {
   if (muted) return
   prepareAudio()
-  if (audio && audio.state !== 'running' && audio.state !== 'closed') {
+  if (!audio) return
+  if (audio.state !== 'running') {
     void audio.resume().then(playMusic).catch(console.warn)
   }
+  // Start a silent frame synchronously in the gesture. Waiting for the WAV
+  // fetch or resume promise loses the user activation in some WebKit sessions.
+  if (!primed) {
+    playbackSession()
+    const source = audio.createBufferSource()
+    source.buffer = audio.createBuffer(1, 1, audio.sampleRate)
+    source.connect(audio.destination)
+    source.start()
+    primed = audio.state === 'running'
+  }
+  playMusic()
 }
 
 function soundEnabled() {

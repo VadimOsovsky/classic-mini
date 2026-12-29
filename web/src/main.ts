@@ -655,11 +655,13 @@ window.addEventListener('keydown', keyboard)
 window.addEventListener('keyup', keyboard)
 // Let the button handle its own gesture. Unlocking before click would
 // turn the first tap on a blocked speaker into a mute command.
-function unlockOnPointer(event: PointerEvent) {
+function unlockOnPointer(event: Event) {
   if (event.target !== mute) unlock()
 }
 window.addEventListener('pointerdown', unlockOnPointer)
 window.addEventListener('pointerup', unlockOnPointer)
+window.addEventListener('touchend', unlockOnPointer, { passive: true })
+window.addEventListener('click', unlockOnPointer)
 function coords(e: PointerEvent) {
   const rect = canvas.getBoundingClientRect()
   return { x: (e.clientX - rect.left) * 1280 / rect.width,
