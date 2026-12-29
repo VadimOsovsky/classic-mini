@@ -1,0 +1,415 @@
+--- a/sys/osd.v
++++ b/sys/osd.v
+@@ -63,7 +63,9 @@
+ 		bcnt <= 0;
+ 		has_cmd <= 0;
+ 		cmd <= 0;
+-		if(cmd[7:4] == 4) osd_enable <= cmd[0];
++		// Only the Classic Mini bitstream suppresses INFO and MSG popups.
++		// Normal OSD enable/disable remains available to the system.
++		if(cmd[7:4] == 4) osd_enable <= cmd[0] && !(cmd[2] || cmd[3]);
+ 	end else begin
+ 		if(~old_strobe & io_strobe) begin
+ 			if(!has_cmd) begin
+--- a/NES.sv
++++ b/NES.sv
+@@ -5,6 +5,8 @@
+ 
+ module emu
+ (
++	output [6:0] MINI_POSITION,
++	output MINI_DOUBLED, MINI_BLACK,
+ 	`include "sys/emu_ports.vh"
+ );
+ 
+@@ -42,8 +44,8 @@
+ (
+ 	.*,
+ 	.VGA_DE_IN(vga_de),
+-	.ARX((!ar) ? (|hide_overscan ? (hide_overscan[1] ? 12'd4 : 12'd128) : 12'd64) : (ar - 1'd1)),
+-	.ARY((!ar) ? (|hide_overscan ? (hide_overscan[1] ? 12'd3 : 12'd105) : 12'd49) : 12'd0),
++	.ARX((|status[82:81]) ? 12'd4 : 12'd256),
++	.ARY((|status[82:81]) ? 12'd3 : 12'd240),
+ 	.CROP_SIZE((en216p & vcrop_en) ? 10'd216 : 10'd0),
+ 	.CROP_OFF(voff),
+ 	.SCALE(status[40:39])
+@@ -87,7 +89,7 @@
+ 	"-;",
+ 	"P1,Audio & Video;",
+ 	"P1-;",
+-	"P1oFH,Palette,Kitrinx,Smooth,Wavebeam,Sony CXA,PC-10 Better,Custom;",
++	"P1oFH,Palette,Kitrinx,Smooth,Wavebeam,Sony CXA,PC-10 Better,Custom,NES Classic;",
+ 	"H3P1FC3,PAL,Custom Palette;",
+ 	"P1-;",
+ 	"P1OIJ,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+@@ -104,6 +106,7 @@
+ 	"d6P1o36,Crop Offset,0,2,4,8,10,12,-12,-10,-8,-6,-4,-2;",
+ 	"P1o78,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+ 	"P1O[68:67],Overscan,Normal,Vertical Overscan,Borders,Everything;",
++	"P1O[106:100],Analog H-Position,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,+32,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
+ 	"P1ORS,Mask Edges,Off,Left,Both,Auto;",
+ 	"P1OP,Extra Sprites,Off,On;",
+ 	"P1-;",
+@@ -142,7 +145,7 @@
+ 	"H8P5O[80],Switch 7,Off,On;",
+ 	"-;",
+ 	"R0,Reset;",
+-	"J1,A,B,Select,Start,FDS,Mic,Zapper/Vaus Btn,PP/Mat 1,PP/Mat 2,PP/Mat 3,PP/Mat 4,PP/Mat 5,PP/Mat 6,PP/Mat 7,PP/Mat 8,PP/Mat 9,PP/Mat 10,PP/Mat 11,PP/Mat 12,Savestates;",
++	"J1,A,B,Select,Start,FDS,Mic,Zapper/Vaus Btn,PP/Mat 1,PP/Mat 2,PP/Mat 3,PP/Mat 4,PP/Mat 5,PP/Mat 6,PP/Mat 7,PP/Mat 8,PP/Mat 9,PP/Mat 10,PP/Mat 11,PP/Mat 12,Savestates,MiniPause,MiniBlack;",
+ 	"jn,A,B,Select,Start,L,,R|P;",
+ 	"jp,B,Y,Select,Start,L,,R|P;",
+ 	"I,",
+@@ -168,7 +171,10 @@
+ };
+ 
+ wire [23:0] joyA,joyB,joyC,joyD;
+-wire [23:0] joyA_unmod;
++wire [31:0] joyA_unmod, joyB_unmod;
++assign joyB = joyB_unmod[23:0];
++assign MINI_BLACK = joyA_unmod[25] | joyB_unmod[25];
++wire mini_pause = joyA_unmod[24] | joyB_unmod[24];
+ wire [10:0] ps2_key;
+ wire [1:0] buttons;
+ 
+@@ -310,7 +316,7 @@
+ 	.new_vmode(new_vmode),
+ 
+ 	.joystick_0(joyA_unmod),
+-	.joystick_1(joyB),
++	.joystick_1(joyB_unmod),
+ 	.joystick_2(joyC),
+ 	.joystick_3(joyD),
+ 	.joystick_l_analog_0(joy_analog0),
+@@ -358,7 +364,7 @@
+ 	//.uart_mode(16'b000_11111_000_11111)
+ );
+ 
+-assign joyA = joyA_unmod[23] ? 23'b0 : joyA_unmod;
++assign joyA = joyA_unmod[23] ? 24'b0 : joyA_unmod[23:0];
+ 
+ wire       info_req = diskside_info || ss_info_req || auto_info_req;
+ wire [7:0] info     = ss_info_req ? ss_info : auto_info_req ? 8'd18 : {1'b0,diskside} + 3'd1;
+@@ -767,10 +773,17 @@
+ wire      refresh;
+ wire      sleep_savestate;
+ 
+-assign HDMI_FREEZE = corepaused;
++// Keep the native video path scanning out the last frame during Mini pause.
++reg mini_held = 0;
++always @(posedge clk) begin
++	if (reset_nes || ioctl_download) mini_held <= 0;
++	else if (mini_pause || !corepaused) mini_held <= mini_pause;
++end
++wire mini_replay = corepaused && mini_held;
++assign HDMI_FREEZE = corepaused && !mini_replay;
+ 
+ always_ff @(posedge clk) begin
+-	pausecore <= sleep_savestate | (status[41] && OSD_STATUS && !ioctl_download && !reset_nes);
++	pausecore <= sleep_savestate | ((mini_pause || (status[41] && OSD_STATUS)) && !ioctl_download && !reset_nes);
+ 
+ 	if (!corepaused) begin
+ 		videopause_ce <= nes_ce + 1'd1;
+@@ -792,6 +805,8 @@
+ 	.ppu_rst_behavior(status[64]),
+ 	.cold_reset      (downloading & (type_fds | type_nes)),
+ 	.pausecore       (pausecore),
++	.mini_replay     (mini_replay),
++	.mini_composite  (use_composite),
+ 	.corepaused      (corepaused),
+ 	.debug_dots	     (status[69]),
+ 	.sys_type        (effective_sys_type),
+@@ -1165,7 +1180,7 @@
+ 	.video_out(rf_video), .audio_out(rf_sound)
+ );
+ // Audio Enable = None must silence the receiver as well as the mixer.
+-assign AUDIO_L = use_rf && (int_audio || ext_audio) ? rf_sound : sample;
++assign AUDIO_L = mini_replay ? 16'd0 : use_rf && (int_audio || ext_audio) ? rf_sound : sample;
+ wire signed [23:0] receiver_in = use_rf ? rf_video : comp_sample;
+ 
+ // Brightness moves the black point relative to blanking, Q2.13 volts. The
+@@ -1255,6 +1270,9 @@
+ 	.vb_out(comp_vb_c)
+ );
+ 
++assign MINI_POSITION = status[106:100];
++assign MINI_DOUBLED = (scale || forced_scandoubler) && !use_composite;
++
+ video_mixer #(.LINE_LENGTH(260), .HALF_DEPTH(0), .GAMMA(1)) video_mixer
+ (
+ 	.*,
+@@ -1269,7 +1287,7 @@
+ 	.freeze_sync(),
+ 	.VGA_DE(vga_de),
+ 	.hq2x(scale==1 && !use_composite),
+-	.scandoubler((scale || forced_scandoubler) && !use_composite)
++	.scandoubler(MINI_DOUBLED)
+ );
+ 
+ ////////////////////////////  CODES  ///////////////////////////////////
+--- a/rtl/nes.v
++++ b/rtl/nes.v
+@@ -72,6 +72,8 @@
+ endmodule
+ 
+ module NES(
++	input         mini_replay,
++	input         mini_composite,
+ 	input         clk,
+ 	input         reset_nes,
+ 	input         ppu_rst_behavior,
+@@ -390,7 +392,21 @@
+ 
+ assign SS_TOP_BACK[0] = odd_or_even;
+ 
++wire mini_hs, mini_vs, mini_hb, mini_vb;
++wire live_hs, live_vs, live_hb, live_vb;
++wire mini_sync, mini_burst, mini_picture_n;
++assign hsync  = mini_replay ? mini_hs : live_hs;
++assign vsync  = mini_replay ? mini_vs : live_vs;
++assign hblank = mini_replay ? mini_hb : live_hb;
++assign vblank = mini_replay ? mini_vb : live_vb;
+ ClockGen clockgen_pause(
++	.hsync               (mini_hs),
++	.vsync               (mini_vs),
++	.hblank              (mini_hb),
++	.vblank              (mini_vb),
++	.video_sync          (mini_sync),
++	.video_burst         (mini_burst),
++	.video_picture_n     (mini_picture_n),
+ 	.clk                 (clk),
+ 	.ce                  (ppu_ce_pause && ~skip_pause_ce),
+ 	.reset               (reset_noSS),
+@@ -624,6 +640,14 @@
+ 
+ 
+ PPU ppu(
++	.mini_replay      (mini_replay),
++	.mini_composite   (mini_composite),
++	.mini_ce          (ppu_ce_pause && !skip_pause_ce),
++	.mini_x           (cycle_paused),
++	.mini_y           (scanline_paused),
++	.mini_sync        (mini_sync),
++	.mini_burst       (mini_burst),
++	.mini_picture_n   (mini_picture_n),
+     .rf_reload        (rf_reload),
+     .rf_drive         (rf_drive),
+ 	.clk              (clk),
+@@ -657,10 +681,10 @@
+ 	.mask             (mask),
+ 	.render_ena_out   (render_ena),
+ 	.evenframe        (evenframe),
+-	.hblank           (hblank),
+-	.vblank           (vblank),
+-	.hsync            (hsync),
+-	.vsync            (vsync),
++	.hblank           (live_hb),
++	.vblank           (live_vb),
++	.hsync            (live_hs),
++	.vsync            (live_vs),
+ 	.composite_a      (ppu_pin_a),
+ 	.composite_b      (ppu_pin_b),
+ 	// savestates
+--- a/rtl/ppu.sv
++++ b/rtl/ppu.sv
+@@ -1319,6 +1319,9 @@
+ 
+ 
+ module PPU(
++	input         mini_replay, mini_composite, mini_ce,
++	input   [8:0] mini_x, mini_y,
++	input         mini_sync, mini_burst, mini_picture_n,
+ 	input         clk,
+ 	// Pin 21 voltage, Q2.21 volts, one sample per half master cycle: a then b.
+ 	output signed [23:0] composite_a,
+@@ -1839,7 +1842,7 @@
+ end
+ 
+ reg [5:0] color_pipe[4];
+-wire [5:0] color2;
++wire [5:0] color2, live_color;
+ wire pal_writes_valid = is_pal_address && ~is_rendering;
+ // On a real system if master_mode is set the ext pins would also be used for palette address, but
+ // we dont have those here.
+@@ -1906,7 +1909,7 @@
+ 	.w2006      (write && ppu_ain == 6),
+ 	.r2007      (read && ppu_ain == 7),
+ 	.w2007      (write && ppu_ain == 7),
+-	.new_color  (color)
++	.new_color  (live_color)
+ );
+ 
+ wire [5:0] color0 = (not_grayscale ? color_pipe[0] : {color_pipe[0][5:4], 4'b0});
+@@ -1936,7 +1939,7 @@
+ 		latched_dout) :
+ 	latched_dout;
+ 
+-assign emphasis = {write_2001 ? ppu_dbus[7] : emph_reg[2], emph_reg[1], emph_reg[0]}; // behavior of 2c07 is unknown so oh well.
++wire [2:0] live_emphasis = {write_2001 ? ppu_dbus[7] : emph_reg[2], emph_reg[1], emph_reg[0]}; // behavior of 2c07 is unknown so oh well.
+ 
+ assign SS_PPU_BACK[    1] = obj_patt;
+ assign SS_PPU_BACK[    2] = bg_patt;
+@@ -2125,13 +2128,25 @@
+ // its faster rate.
+ 
+ reg [1:0] video_ce_sr;
+-always @(posedge clk) video_ce_sr <= {video_ce_sr[0], ce};
++always @(posedge clk) video_ce_sr <= {video_ce_sr[0], mini_replay ? mini_ce : ce};
+ wire video_pclk0 = video_ce_sr[0] | video_ce_sr[1];
+ wire video_pclk1 = ~video_pclk0;
+ 
+ // One dot delay
+ reg [5:0] video_palette;
+ always @(posedge clk) if (ce) video_palette <= color2;
++
++// Capture dots only, never touch the PPU state or its save-state layout.
++wire [5:0] rf_dot = grayscale_bit ? {video_palette[5:4],4'b0} : video_palette;
++wire [8:0] mini_dot;
++mini_frame held_frame (
++	.clk(clk), .hold_frame(mini_replay), .capture(ce),
++	.x(mini_replay ? mini_x : cycle), .y(mini_replay ? mini_y : scanline),
++	.dot_in({live_emphasis, mini_composite ? rf_dot : live_color}),
++	.dot_out(mini_dot)
++);
++assign color = mini_replay ? mini_dot[5:0] : live_color;
++assign emphasis = mini_replay ? mini_dot[8:6] : live_emphasis;
+ 
+ wire [5:0] video_phase, video_phase_n_a, video_phase_n_b;
+ wire [11:0] video_dac_select_a, video_dac_select_b;
+@@ -2149,12 +2164,12 @@
+ 	.clk              (clk),
+ 	.pclk0            (video_pclk0),
+ 	.pclk1            (video_pclk1),
+-	.palette          (video_palette),
+-	.monochrome       (grayscale_bit),
+-	.palette_read_n   (~(vram_r_ppudata && is_pal_address)),
+-	.sync             (video_sync),
+-	.burst            (video_burst),
+-	.picture_n        (video_picture_n),
++	.palette          (mini_replay ? mini_dot[5:0] : video_palette),
++	.monochrome       (!mini_replay && grayscale_bit),
++	.palette_read_n   (mini_replay || ~(vram_r_ppudata && is_pal_address)),
++	.sync             (mini_replay ? mini_sync : video_sync),
++	.burst            (mini_replay ? mini_burst : video_burst),
++	.picture_n        (mini_replay ? mini_picture_n : video_picture_n),
+ 	.emphasis_n       (~emphasis),
+ 	.phase            (video_phase),
+ 	.phase_n_a        (video_phase_n_a),
+--- a/rtl/video.sv
++++ b/rtl/video.sv
+@@ -142,6 +142,7 @@
+ 	.q(mem_data)
+ );
+ 
++`include "mini_palette.svh"
+ reg  [23:0] palette_pixel;
+ wire [23:0] adjusted_palette_pixel;
+ reg  [23:0] pixel;
+@@ -156,6 +157,7 @@
+ 		3:       palette_pixel = pal_sonycxa_lut[color_ef][23:0];
+ 		4:       palette_pixel = pal_pc10_lut[color_ef][23:0];
+ 		5:       palette_pixel = mem_data;
++		6:       palette_pixel = pal_classic_lut[color_ef];
+ 		default: palette_pixel = pal_kitrinx_lut[color_ef][23:0];
+ 	endcase
+ end
+--- a/files.qip
++++ b/files.qip
+@@ -1,3 +1,5 @@
++set_global_assignment -name SYSTEMVERILOG_FILE rtl/mini_video.sv
++set_global_assignment -name SYSTEMVERILOG_FILE rtl/mini_frame.sv
+ set_global_assignment -name QIP_FILE rtl/t65/t65.qip
+ set_global_assignment -name QIP_FILE rtl/mappers/mappers.qip
+ set_global_assignment -name QIP_FILE rtl/SOUND/OPLL/OPLL.qip
+--- a/sys/sys_top.v
++++ b/sys/sys_top.v
+@@ -1378,6 +1378,15 @@
+ 	);
+ `endif
+ 
++wire [6:0] mini_position_setting;
++wire mini_doubled, mini_black_request;
++wire [23:0] mini_picture;
++mini_black mini_blank
++(
++	.clk(clk_vid), .vs(vs_fix), .hide(mini_black_request),
++	.rgb({r_out, g_out, b_out}), .picture(mini_picture)
++);
++
+ wire [23:0] vga_data_sl;
+ wire        vga_de_sl, vga_ce_sl, vga_vs_sl, vga_hs_sl;
+ scanlines #(0) VGA_scanlines
+@@ -1385,7 +1394,7 @@
+ 	.clk(clk_vid),
+ 
+ 	.scanlines(scanlines),
+-	.din(de_emu ? {r_out, g_out, b_out} : 24'd0),
++	.din(de_emu ? mini_picture : 24'd0),
+ 	.hs_in(hs_fix),
+ 	.vs_in(vs_fix),
+ 	.de_in(de_emu),
+@@ -1465,6 +1474,17 @@
+ 	reg subcarrier_out;
+ 	always @(posedge clk_vid) subcarrier_out <= ~(subcarrier & csync_en & ~ypbpr_en & ~forced_scandoubler & ~vgas_en) | sub_accum[39];
+ 
++
++	// Keep the HDMI scaler and Direct Video taps upstream of positioning.
++	wire [23:0] analog_rgb;
++	wire analog_hs, analog_vs, analog_cs, analog_de;
++	mini_position analog_position
++	(
++		.clk(clk_vid), .doubled(mini_doubled), .setting(mini_position_setting),
++		.hs(vga_hs_osd), .vs(vga_vs_osd), .cs(vga_cs_osd), .de(vga_de_osd),
++		.rgb(vga_data_osd), .rgb_out(analog_rgb), .hs_out(analog_hs),
++		.vs_out(analog_vs), .cs_out(analog_cs), .de_out(analog_de)
++	);
+ 
+ 	wire VGA_DISABLE;
+ 	wire [23:0] vgas_o;
+@@ -1495,12 +1515,12 @@
+ 	(
+ 		.clk(clk_vid),
+ 		.ypbpr_en(ypbpr_en),
+-		.hsync(vga_hs_osd),
+-		.vsync(vga_vs_osd),
+-		.csync(vga_cs_osd),
+-		.de(vga_de_osd),
++		.hsync(analog_hs),
++		.vsync(analog_vs),
++		.csync(analog_cs),
++		.de(analog_de),
+ 		.dout(vga_o_t),
+-		.din(vga_data_osd),
++		.din(analog_rgb),
+ 		.hsync_o(vga_hs_t),
+ 		.vsync_o(vga_vs_t),
+ 		.csync_o(vga_cs_t),
+@@ -1508,7 +1528,18 @@
+ 	);
+ 
+ 	`ifndef MISTER_DISABLE_YC
+-		assign {vga_o, vga_hs, vga_vs, vga_cs, vga_de } = ~yc_en ? {vga_o_t, vga_hs_t, vga_vs_t, vga_cs_t, vga_de_t } : {yc_o, yc_hs, yc_vs, yc_cs, yc_de };
++		// Direct Video also consumes yc_o. Keep its encoder independent.
++		wire [23:0] analog_yc;
++		wire ay_hs, ay_vs, ay_cs, ay_de;
++		yc_out analog_encoder
++		(
++			.clk(clk_vid), .PAL_EN(pal_en), .CVBS(cvbs),
++			.PHASE_INC(PhaseInc), .COLORBURST_RANGE(ColorBurst_Range),
++			.hsync(analog_hs), .vsync(analog_vs), .csync(analog_cs),
++			.de(analog_de), .din(analog_rgb), .dout(analog_yc),
++			.hsync_o(ay_hs), .vsync_o(ay_vs), .csync_o(ay_cs), .de_o(ay_de)
++		);
++		assign {vga_o, vga_hs, vga_vs, vga_cs, vga_de } = ~yc_en ? {vga_o_t, vga_hs_t, vga_vs_t, vga_cs_t, vga_de_t } : {analog_yc, ay_hs, ay_vs, ay_cs, ay_de };
+ 	`else
+ 		assign {vga_o, vga_hs, vga_vs, vga_cs, vga_de } =  {vga_o_t, vga_hs_t, vga_vs_t, vga_cs_t, vga_de_t } ;
+ 	`endif
+@@ -1755,6 +1786,9 @@
+ 
+ emu emu
+ (
++	.MINI_POSITION(mini_position_setting),
++	.MINI_DOUBLED(mini_doubled),
++	.MINI_BLACK(mini_black_request),
+ 	.CLK_50M(FPGA_CLK2_50),
+ 	.RESET(reset),
+ 	.HPS_BUS({f1, HDMI_TX_VS, 

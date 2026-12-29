@@ -1,0 +1,1598 @@
+import { after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+
+// Exercise the real event handlers, navigation and storage with an isolated
+// transport. No request in this test can reach a console.
+const hooks = registerHooks({
+  load(url, context, next) {
+    if (url.endsWith('/web/src/menu/pdf.ts')) {
+      return { shortCircuit: true, format: 'module', source: `
+        export function loadManual(code) {
+          const page = { getViewport: () => ({width: 800, height: 600}), cleanup() {},
+            render: () => ({ promise: Promise.resolve(), cancel() {} }) }
+          const pdf = { numPages: 3, getPage: async () => page }
+          return { promise: Promise.resolve(pdf), destroy() {} }
+        }` }
+    }
+    if (url.endsWith('/web/src/menu/art.ts')) {
+      return { shortCircuit: true, format: 'module', source: `
+        export async function preload(model) {
+          const art = { model, setLanguage(language) { this.language = language },
+            previews: { pixel: { naturalWidth: 256, naturalHeight: 240 }, analog: { naturalWidth: 512, naturalHeight: 224 } },
+            text: key => key, sprite(ctx, name) { ctx.canvas.sprites.push(name) }, animation(name) { return name },
+            fonts: { measure: () => 10, draw() {} },
+            cover: () => ({ naturalWidth: 40, naturalHeight: 28 }) }
+          const codes = model === 'nes' ? ['CLV-P-NAAAE', 'CLV-P-NABVE'] : ['CLV-P-HAAUJ', 'CLV-P-HABVJ']
+          const games = codes.map(code => ({
+            code, name: code, players: 2, simultaneous: true, title: code, disk: code === 'CLV-P-HABVJ',
+          }))
+          return { art, games }
+        }` }
+    }
+    const result = next(url, context)
+    if (url.includes('/web/src/main.ts')) {
+      return { ...result, source: result.source.toString().replace('import.meta.env.DEV', 'true') }
+    }
+    return result
+  },
+})
+after(() => hooks.deregister())
+
+const storage = new Map<string, string>()
+const sockets: Socket[] = []
+class Socket {
+  static OPEN = 1
+  readyState = 1
+  sent: string[] = []
+  queries: string[] = []
+  onmessage!: (event: { data: string }) => void
+  constructor() { sockets.push(this) }
+  receive(data: string) { this.onmessage({ data }) }
+  send(data: string) {
+    if (data.startsWith('slots ')) this.queries.push(data)
+    else this.sent.push(data)
+  }
+  close() { this.readyState = 3 }
+}
+
+async function open(query: string) {
+  const label = {
+    dataset: {}, hidden: false, textContent: '', removeAttribute() {}, style: {},
+    image: undefined as HTMLImageElement | undefined,
+    replaceChildren(image: HTMLImageElement) { this.image = image },
+  }
+  const fades: { duration: number, delay: number, cancelled: boolean, onfinish?: () => void }[] = []
+  let resize: (entries: unknown[]) => void
+  const canvas = Object.assign(new EventTarget(), {
+    hidden: true, name: '', lang: '', style: { opacity: '', filter: '' }, sprites: [] as string[],
+    rect: { left: 0, top: 0, width: 1280, height: 720 },
+    resize(width: number, height: number) {
+      const w = Math.min(width, height * 16 / 9)
+      const h = Math.min(height, width * 3 / 4)
+      this.rect = { left: (width - w) / 2, top: (height - h) / 2, width: w, height: h }
+      resize([{ devicePixelContentBoxSize: [{ inlineSize: Math.round(w * 2), blockSize: Math.round(h * 2) }] }])
+    },
+    getBoundingClientRect() { return this.rect },
+    setPointerCapture() {},
+    animate(frames: Keyframe[], options: {duration: number, delay: number, fill: string}) {
+      assert.equal(this.hidden, true)
+      assert.equal(this.style.opacity, '0')
+      assert.equal(options.fill, 'both')
+      assert.deepEqual(frames, [{ opacity: 0 }, { opacity: 1 }])
+      const animation = { ...options, cancelled: false, cancel() { this.cancelled = true } }
+      fades.push(animation)
+      return animation
+    },
+    setAttribute(_: string, value: string) { this.name = value },
+    getContext: () => new Proxy({ canvas, globalAlpha: 1 }, {
+      get: (obj, key) => Reflect.get(obj, key) ?? (() => {}),
+    }),
+  })
+  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout })
+  const standby = { hidden: true }
+  const mute = Object.assign(new EventTarget(), {
+    dataset: {} as Record<string, string>, ariaLabel: '',
+    click() { this.dispatchEvent(new Event('click')) },
+  })
+  const resetLabel = { textContent: '' }
+  const resetCanvas = { getContext: () => Object.assign(canvas.getContext(), { canvas: { sprites: [] } }) }
+  const reset = Object.assign(new EventTarget(), {
+    hidden: true, disabled: false, lang: '', label: resetLabel, dataset: {},
+    querySelector: (tag: string) => tag === '.label' ? resetLabel : resetCanvas,
+    click() { this.dispatchEvent(new Event('click')) },
+  })
+  const disk = Object.assign(new EventTarget(), {
+    hidden: true, disabled: false, dataset: {} as Record<string, string>, ariaLabel: '',
+    querySelector: () => resetCanvas, click() { this.dispatchEvent(new Event('click')) },
+  })
+  const fields: Record<string, { textContent?: string, onclick?: () => void }> = {}
+  let zoomed = false
+  const stage = {
+    classList: { toggle(_: string, value: boolean) { zoomed = value }, contains: () => zoomed },
+    replaceChildren() {}, scrollBy() {},
+  }
+  const dialog = {
+    open: false, fields, get zoomed() { return zoomed },
+    showModal() { assert.equal(this.open, false); this.open = true },
+    close() { this.open = false },
+    querySelector: (tag: string) => tag === 'section' ? stage : fields[tag] ??= {},
+  }
+  let frame: FrameRequestCallback | undefined
+  Object.assign(globalThis, {
+    window, WebSocket: Socket, Image: class {},
+    ResizeObserver: class {
+      constructor(callback: typeof resize) { resize = callback }
+      observe() {}
+    },
+    document: Object.assign(new EventTarget(), {
+      baseURI: 'http://example.test/', hidden: false,
+      querySelector: (tag: string) => tag === 'canvas' ? canvas : tag === 'dialog' ? dialog :
+        tag === '#standby' ? standby : tag === '#mute' ? mute :
+        tag === '#reset' ? reset : tag === '#disk' ? disk : label,
+      createElement: () => ({ style: { setProperty() {} } }),
+    }),
+    location: { protocol: 'http:', search: query },
+    requestAnimationFrame: (fn: FrameRequestCallback) => { frame = fn; return 1 },
+    cancelAnimationFrame: () => { frame = undefined },
+    localStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
+  })
+  await import('../web/src/main.ts?' + query)
+  return { canvas, label, window, dialog, reset, disk, standby, mute, fades, tick: (ms: number) => frame?.(ms) }
+}
+
+test('disk control follows the active session and flips only on acknowledgement', async t => {
+  storage.clear()
+  const { disk, reset, window } = await open('disk-control')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  await Promise.resolve()
+  ws.receive('playing CLV-P-HAAUJ')
+  ws.receive('disk CLV-P-HAAUJ 32 A')
+  assert.ok(disk.hidden)
+  ws.receive('playing CLV-P-HABVJ')
+  ws.receive('disk CLV-P-HAAUJ 32 A')
+  assert.ok(disk.hidden)
+  ws.receive('disk CLV-P-HABVJ 42 B')
+  assert.ok(!disk.hidden && !reset.hidden)
+  assert.equal(disk.dataset.side, 'B')
+  disk.click()
+  disk.click()
+  assert.deepEqual(ws.sent, ['flip famicom CLV-P-HABVJ 42 B'])
+  assert.equal(disk.dataset.side, 'B')
+  ws.receive('error disk')
+  assert.ok(!disk.disabled)
+  disk.click()
+  ws.receive('disk CLV-P-HABVJ 42 A')
+  assert.equal(disk.dataset.side, 'A')
+  assert.ok(disk.disabled)
+  reset.click()
+  assert.equal(ws.sent.at(-1), 'reset famicom CLV-P-HABVJ')
+  ws.receive('menu')
+  assert.ok(disk.hidden && reset.hidden)
+  ws.receive('playing CLV-P-HABVJ')
+  ws.receive('disk CLV-P-HABVJ 42 A')
+  assert.ok(!disk.hidden && !disk.disabled)
+  ws.receive('disk -')
+  assert.ok(disk.hidden)
+})
+
+test('Famicom keeps both Reset and flip disk visible until the return fade reaches black', async t => {
+  storage.clear()
+  const { disk, reset, window } = await open('disk-return-fade')
+  const fades: { onfinish?: () => void }[] = []
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  Object.assign(document, { body: {
+    animate() {
+      const fade = { onfinish: undefined, cancel() {} }
+      fades.push(fade)
+      return fade
+    },
+  } })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  await Promise.resolve()
+  ws.receive('playing CLV-P-HABVJ')
+  ws.receive('disk CLV-P-HABVJ 42 B')
+  assert.ok(!disk.hidden && !reset.hidden)
+  reset.click()
+  ws.receive('menu')
+  assert.ok(!disk.hidden && !reset.hidden)
+  disk.click()
+  assert.deepEqual(ws.sent, ['reset famicom CLV-P-HABVJ'])
+  fades[0].onfinish!()
+  assert.ok(disk.hidden && reset.hidden)
+})
+
+const saved = () => JSON.parse(storage.get('classic-mini.famicom')!)
+const PAD_A = 304, PAD_B = 305
+
+function press(ws: Socket, code: number) {
+  ws.receive(`key 1 ${code} 1`)
+  ws.receive(`key 1 ${code} 0`)
+}
+
+function pointer(canvas: EventTarget, type: string, clientX: number, clientY: number) {
+  canvas.dispatchEvent(Object.assign(new Event(type), {
+    pointerId: 1, isPrimary: true, button: 0, clientX, clientY,
+  }))
+}
+
+function tap(canvas: EventTarget, clientX: number, clientY: number) {
+  pointer(canvas, 'pointerdown', clientX, clientY)
+  pointer(canvas, 'pointerup', clientX, clientY)
+}
+
+test('one launch, confirmed history, visible menu and synchronous pagehide save', async t => {
+  storage.clear()
+  const { canvas, label, window } = await open('regular')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const socket = sockets.at(-1)!
+  const receive = (msg: string) => socket.receive(msg)
+  receive('famicom')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, true)
+  receive('menu')
+  assert.equal(canvas.hidden, false)
+  receive('key 1 705 1')
+  receive('key 1 705 0')
+  receive('key 1 304 1')
+  receive('key 1 304 0')
+  receive('menu')
+  receive('key 2 315 1')
+  assert.deepEqual(socket.sent, ['launch famicom CLV-P-HABVJ rgb'])
+  assert.equal(canvas.style.filter, '')
+  receive('launching CLV-P-HABVJ')
+  assert.equal(canvas.style.filter, '')
+  receive('playing CLV-P-HABVJ')
+  assert.equal(canvas.style.filter, '')
+  receive('playing CLV-P-HABVJ')
+  receive('famicom')
+  receive('key 1 304 1')
+  assert.equal(canvas.hidden, false)
+  assert.equal(label.hidden, true)
+  assert.equal(socket.sent.length, 1)
+  assert.deepEqual(saved().history['CLV-P-HABVJ'], { playCount: 1, recent: 1 })
+  receive('menu')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  receive('key 1 304 1')
+  receive('error unavailable')
+  assert.equal(canvas.style.filter, '')
+  assert.equal(canvas.hidden, false)
+  assert.equal(label.textContent, 'Игра недоступна')
+  assert.equal(socket.sent.length, 2)
+  receive('key 1 314 1')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  receive('key 1 705 1')
+  window.dispatchEvent(new Event('pagehide'))
+  assert.equal(saved().sort, 2)
+  assert.equal(saved().code, 'CLV-P-HAAUJ')
+  assert.equal(saved().history['CLV-P-HABVJ'].playCount, 1)
+})
+
+test('joining an existing game shows its card immediately without recording another play', async t => {
+  storage.set('classic-mini.famicom', JSON.stringify({
+    sort: 2, code: 'CLV-P-HAAUJ', history: { 'CLV-P-HABVJ': { recent: 1, playCount: 1 } },
+  }))
+  const { canvas, window, fades } = await open('reconnect')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.style.opacity, '')
+  assert.equal(fades.length, 0)
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  ws.receive('playing -')
+  assert.equal(canvas.hidden, false)
+  ws.receive('menu')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.equal(canvas.hidden, false)
+  assert.deepEqual(ws.sent, [])
+  window.dispatchEvent(new Event('pagehide'))
+  assert.equal(saved().history['CLV-P-HABVJ'].playCount, 1)
+})
+
+test('language changes by controller and touch persist per model without launching a game', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ language: 'ja', display: 'av' }))
+  const { canvas, window } = await open('menu-languages')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  const power = async (model: string) => {
+    ws.receive('off')
+    ws.receive(model)
+    ws.receive('menu')
+    await Promise.resolve()
+  }
+  await power('famicom')
+  const game = canvas.name
+  assert.equal(canvas.lang, 'ja')
+  for (const key of [706, 705, 705, PAD_A, 706]) press(ws, key)
+  assert.equal(canvas.lang, 'ja')
+  press(ws, PAD_A)
+  assert.equal(canvas.lang, 'ru')
+  assert.equal(saved().language, 'ru')
+  assert.equal(canvas.name, game)
+  await power('nes')
+  assert.equal(canvas.lang, 'en')
+  tap(canvas, 640, 60)
+  tap(canvas, 640, 60)
+  tap(canvas, 800, 504)
+  assert.equal(canvas.lang, 'ru')
+  assert.equal(JSON.parse(storage.get('classic-mini.nes')!).display, 'av')
+  await power('famicom')
+  assert.equal(canvas.lang, 'ru')
+  tap(canvas, 640, 60)
+  tap(canvas, 640, 60)
+  tap(canvas, 530, 360)
+  assert.equal(canvas.lang, 'en')
+  await power('nes')
+  assert.equal(canvas.lang, 'ru')
+  assert.equal(saved().language, 'en')
+  assert.deepEqual(ws.sent, [])
+})
+
+test('return during preload restores the playing card, its position and history without a launch', async t => {
+  storage.clear()
+  const history = { 'CLV-P-HAAUJ': { playCount: 3, recent: 4 } }
+  storage.set('classic-mini.famicom', JSON.stringify({
+    sort: 3, code: 'CLV-P-HAAUJ', offset: 0.5, history,
+  }))
+  const { canvas, window } = await open('reset-during-preload')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.deepEqual(saved(), { code: 'CLV-P-HABVJ', sort: 3, offset: 0.5, history, display: 'rgb', language: 'ja',
+    toggles: [true, false, false], cursors: {} })
+  assert.deepEqual(ws.sent, [])
+})
+
+test('return survives a sleeping tab and a repeated menu snapshot leaves manual selection alone', async t => {
+  storage.clear()
+  const { canvas, window } = await open('reset-sleep')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  let ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  await Promise.resolve()
+  Object.assign(document, { hidden: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+  Object.assign(document, { hidden: false })
+  document.dispatchEvent(new Event('visibilitychange'))
+  ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  ws.receive('key 1 705 1')
+  ws.receive('key 1 705 0')
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  window.dispatchEvent(new Event('online'))
+  ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu CLV-P-HABVJ')
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  // A new game with the same code can finish after the launcher restarted.
+  ws.receive('playing -')
+  ws.receive('menu CLV-P-HABVJ')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.deepEqual(saved().history, {})
+  assert.deepEqual(ws.sent, [])
+})
+
+test('a pending return does not cross a power cycle or select unknown games', async t => {
+  storage.clear()
+  const { window, canvas } = await open('reset-power')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  await Promise.resolve()
+  ws.receive('off')
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  ws.receive('key 1 705 1')
+  ws.receive('key 1 705 0')
+  ws.receive('playing -')
+  ws.receive('menu CLV-P-HZZZJ')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.deepEqual(ws.sent, [])
+})
+
+const firstPoint = { id: '0123456789abcdef', image: '-', seconds: 85 }
+const newPoint = { id: 'abcdef0123456789', image: '-', seconds: 108 }
+const slots = (...entries: (typeof firstPoint | null)[]) =>
+  'slots CLV-P-HABVJ ' + JSON.stringify(entries)
+
+test('play freezes canvas navigation except for the manual until RESET restores pad input', async t => {
+  storage.clear()
+  const { window, canvas, tick, fades, dialog } = await open('touch-playing')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  press(ws, 315)
+  tap(canvas, 832, 60)
+  assert.ok(!dialog.open)
+  ws.receive('launching CLV-P-HAAUJ')
+  tap(canvas, 512, 360)
+  tap(canvas, 832, 60)
+  assert.ok(!dialog.open)
+  canvas.sprites.length = 0
+  ws.receive('playing CLV-P-HAAUJ')
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  assert.ok(canvas.sprites.includes('btn_menubar_active'))
+  assert.equal(canvas.sprites.at(-1), 'manual')
+  canvas.sprites.length = 0
+  const queries = ws.queries.length
+  press(ws, 705)
+  window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'ArrowRight' }))
+  pointer(canvas, 'pointerdown', 750, 360)
+  pointer(canvas, 'pointerup', 550, 360)
+  tap(canvas, 512, 360)
+  tap(canvas, 660, 550)
+  pointer(canvas, 'pointerdown', 500, 300)
+  pointer(canvas, 'pointerup', 500, 425)
+  for (const x of [448, 544, 640, 736]) {
+    tap(canvas, x, 60)
+    tap(canvas, x, 60)
+  }
+  for (const x of [490, 565, 650, 770]) tap(canvas, x, 612)
+  // A swipe, even one that returns to the manual, isn't a tap.
+  pointer(canvas, 'pointerdown', 832, 60)
+  pointer(canvas, 'pointermove', 832, 150)
+  pointer(canvas, 'pointerup', 832, 60)
+  pointer(canvas, 'pointerdown', 780, 60)
+  pointer(canvas, 'pointerup', 800, 60)
+  pointer(canvas, 'pointerdown', 800, 60)
+  pointer(canvas, 'pointerup', 780, 60)
+  tick(performance.now() + 400)
+  assert.ok(!dialog.open)
+  assert.deepEqual(canvas.sprites, [])
+  assert.equal(ws.queries.length, queries)
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  tap(canvas, 832, 60)
+  ws.receive('playing CLV-P-HAAUJ')
+  tick(performance.now() + 500)
+  assert.ok(dialog.open)
+  assert.equal(dialog.fields.strong.textContent, 'CLV-P-HAAUJ')
+  press(ws, PAD_B)
+  assert.ok(dialog.open)
+  assert.ok(!canvas.sprites.includes('qr_code1'))
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  assert.deepEqual(ws.sent, ['launch famicom CLV-P-HAAUJ rgb'])
+  canvas.sprites.length = 0
+  pointer(canvas, 'pointerdown', 512, 360)
+  ws.receive('point CLV-P-HAAUJ 87 -')
+  ws.receive('menu')
+  assert.ok(!dialog.open)
+  pointer(canvas, 'pointerup', 512, 360)
+  tick(performance.now() + 600)
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  assert.ok(!canvas.sprites.includes('qr_code1'))
+  assert.ok(canvas.sprites.includes('resume_card_float_home'))
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.style.opacity, '')
+  assert.equal(fades.length, 1)
+  assert.equal(ws.sent.length, 1)
+  press(ws, 705)
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+})
+
+for (const [model, code, manualX] of [
+  ['famicom', 'CLV-P-HABVJ', 832],
+  ['nes', 'CLV-P-NABVE', 832],
+] as const) {
+  test(`${model} tablet controls stay locked after reading and unlock on plain RESET`, async t => {
+    storage.clear()
+    const { window, canvas, tick, fades, dialog } = await open('touch-shortcuts-' + model)
+    t.after(() => window.dispatchEvent(new Event('pagehide')))
+    const ws = sockets.at(-1)!
+    const touch = (x: number, y: number) => tap(canvas, x * 0.8, y * 0.8)
+    ws.receive(model)
+    ws.receive('playing ' + code)
+    await Promise.resolve()
+    canvas.resize(1024, 768)
+    assert.equal(canvas.name, code)
+    touch(256, 480)
+    touch(770, 822) // START
+    touch(512, 480)
+    assert.equal(canvas.name, code)
+    touch(512, 480)
+    touch(770, 822)
+    touch(manualX, 62)
+    tick(performance.now() + 350)
+    assert.ok(dialog.open)
+    assert.equal(dialog.fields.strong.textContent, code)
+    dialog.fields['#back'].onclick!()
+    assert.ok(!dialog.open)
+    canvas.sprites.length = 0
+    touch(512, 480)
+    touch(640, 60)
+    tick(performance.now() + 400)
+    assert.deepEqual(canvas.sprites, [])
+    assert.equal(canvas.name, code)
+    touch(manualX, 62)
+    assert.ok(dialog.open)
+    assert.ok(!canvas.sprites.includes('qr_code1'))
+    assert.deepEqual(ws.sent, [])
+    canvas.sprites.length = 0
+    ws.receive('menu')
+    assert.ok(!dialog.open)
+    tick(performance.now() + 450)
+    assert.equal(canvas.name, code)
+    assert.ok(!canvas.sprites.includes('qr_code1'))
+    assert.equal(fades.length, 0)
+    assert.deepEqual(ws.sent, [])
+    touch(770, 822)
+    assert.deepEqual(ws.sent, [`launch ${model} ${code} rgb`])
+  })
+}
+
+test('screen Reset waits for confirmed pause, rejects repeated taps and preserves the paused game', async t => {
+  storage.clear()
+  const { window, canvas, reset, dialog, label } = await open('screen-reset')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.ok(reset.hidden)
+  ws.receive('launching CLV-P-NABVE')
+  reset.click()
+  assert.ok(reset.hidden)
+  assert.deepEqual(ws.sent, [])
+  ws.receive('playing CLV-P-NABVE')
+  assert.ok(!reset.hidden)
+  assert.equal(reset.label.textContent, 'Return to Menu')
+  assert.equal(reset.lang, 'en')
+  tap(canvas, 832, 60)
+  reset.click()
+  assert.deepEqual(ws.sent, [])
+  dialog.fields['#back'].onclick!()
+  reset.click()
+  reset.click()
+  ws.receive('playing CLV-P-NABVE')
+  assert.deepEqual(ws.sent, ['reset nes CLV-P-NABVE'])
+  assert.ok(reset.disabled)
+  ws.receive('error suspend')
+  assert.ok(!reset.disabled && !reset.hidden)
+  assert.equal(label.textContent, 'Не удалось создать временную точку')
+  reset.click()
+  ws.receive('point CLV-P-NABVE 87 -')
+  assert.ok(reset.disabled)
+  ws.receive('menu')
+  assert.ok(reset.hidden)
+  assert.ok(canvas.sprites.includes('resume_card_float_home'))
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  reset.click()
+  tap(canvas, 256, 360)
+  assert.deepEqual(ws.sent, ['reset nes CLV-P-NABVE', 'reset nes CLV-P-NABVE'])
+  press(ws, 707)
+  press(ws, 315)
+  assert.equal(ws.sent.at(-1), 'resume nes CLV-P-NABVE rgb')
+})
+
+test('dev Reset supports older tablet services and still waits for menu confirmation', async t => {
+  const { window, reset } = await open('legacy-reset')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const post = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('playing -')
+  await Promise.resolve()
+  reset.click()
+  assert.deepEqual(ws.sent, ['reset nes -'])
+  assert.equal(post.mock.callCount(), 0)
+  ws.receive('error unavailable')
+  await Promise.resolve()
+  assert.deepEqual(post.mock.calls[0].arguments, [
+    new URL('reset', document.baseURI), { method: 'POST', headers: { 'X-Classic-Mini': 'reset' } },
+  ])
+  assert.ok(reset.disabled && !reset.hidden)
+  ws.receive('menu')
+  assert.ok(reset.hidden)
+})
+
+test('Famicom Reset matches the menu language', async () => {
+  for (const [language, text] of [['ja', 'メニューにもどる'], ['ru', 'Вернуться в меню']]) {
+    storage.set('classic-mini.famicom', JSON.stringify({ language }))
+    const { reset, window } = await open('?preview=famicom&playing=1&test=' + language)
+    assert.equal(reset.lang, language)
+    assert.equal(reset.label.textContent, text)
+    window.dispatchEvent(new Event('pagehide'))
+  }
+  storage.clear()
+})
+
+test('screen Reset in a playing preview returns locally without contacting the console', async () => {
+  const count = sockets.length
+  const { canvas, reset, window } = await open('?preview=nes&playing=1')
+  assert.ok(!reset.hidden)
+  reset.click()
+  assert.ok(reset.hidden)
+  assert.ok(canvas.sprites.includes('resume_card_float_home'))
+  window.dispatchEvent(new Event('online'))
+  assert.ok(reset.hidden)
+  assert.equal(sockets.length, count)
+  window.dispatchEvent(new Event('pagehide'))
+})
+
+test('launch and Reset swap the playing controls and suspend point only at black', async t => {
+  const count = sockets.length
+  const { window, canvas, reset, tick } = await open('?preview=nes&test=black')
+  const fades = []
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  Object.assign(document, { body: {
+    animate(frames, options) {
+      const fade = { frames, ...options, cancel() { this.cancelled = true } }
+      fades.push(fade)
+      return fade
+    },
+  } })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  const launch = () => window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'Enter' }))
+  launch()
+  tick(performance.now() + 50)
+  assert.ok(reset.hidden)
+  assert.equal(fades.length, 0)
+  tick(performance.now() + 110)
+  assert.ok(!reset.hidden)
+  assert.deepEqual(fades[0].frames, [{ opacity: 0 }, { opacity: 1 }])
+  assert.equal(fades[0].duration, 300)
+  reset.click()
+  assert.ok(!reset.hidden && reset.disabled)
+  assert.equal(fades[0].cancelled, true)
+  assert.deepEqual(fades[1].frames, [{ opacity: 1 }, { opacity: 0 }])
+  assert.equal(fades[1].duration, 100)
+  launch()
+  assert.ok(!canvas.sprites.includes('resume_card_float_home'))
+  fades[1].onfinish()
+  assert.ok(reset.hidden && !reset.disabled)
+  assert.ok(canvas.sprites.includes('resume_card_float_home'))
+  assert.deepEqual(fades[2].frames, fades[0].frames)
+  launch()
+  tick(performance.now() + 150)
+  assert.ok(reset.hidden)
+  assert.ok(canvas.sprites.includes('smoke_64'))
+  tick(performance.now() + 310)
+  assert.ok(!reset.hidden)
+  reset.click()
+  window.dispatchEvent(new Event('pagehide'))
+  const last = fades.at(-1)
+  last.onfinish()
+  assert.equal(fades.at(-1), last)
+  assert.ok(reset.hidden)
+  assert.ok(canvas.hidden)
+  assert.equal(sockets.length, count)
+})
+
+test('a late launch confirmation holds black and a rejected launch restores the carousel', async t => {
+  storage.clear()
+  const { window, canvas, reset, label, tick } = await open('late-fade')
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  const reveals = []
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  Object.assign(document, { body: {
+    animate(frames) { reveals.push(frames); return { cancel() {} } },
+  } })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  press(ws, PAD_A)
+  tick(performance.now() + 120)
+  canvas.sprites.length = 0
+  ws.receive('launching CLV-P-NAAAE')
+  tick(performance.now() + 900)
+  assert.deepEqual(canvas.sprites, [])
+  assert.ok(reset.hidden)
+  assert.equal(reveals.length, 0)
+  ws.receive('error unavailable')
+  assert.ok(canvas.sprites.includes('game_card_active.png'))
+  assert.ok(!label.hidden)
+  press(ws, PAD_A)
+  ws.receive('launching CLV-P-NAAAE')
+  tick(performance.now() + 130)
+  assert.ok(reset.hidden)
+  ws.receive('playing CLV-P-NAAAE')
+  ws.receive('playing CLV-P-NAAAE')
+  assert.ok(!reset.hidden)
+  assert.equal(reveals.length, 1)
+  assert.equal(sockets.at(-1)!.sent.length, 2)
+})
+
+test('manual keeps input during its slide out and a mode change cancels the pending close', async t => {
+  const { window, canvas, dialog } = await open('manual-slide')
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  const slides = []
+  Object.assign(dialog, {
+    animate(frames, duration) {
+      assert.equal(duration, 200)
+      assert.ok(frames.every(frame => frame.transform && !('opacity' in frame)))
+      const animation = { reversed: 0, reverse() { this.reversed++ }, cancel() {} }
+      slides.push(animation)
+      return animation
+    },
+  })
+  tap(canvas, 832, 60)
+  for (const key of [PAD_B, PAD_B, 315, PAD_A]) press(ws, key)
+  assert.ok(dialog.open)
+  assert.equal(slides[0].reversed, 1)
+  assert.deepEqual(ws.sent, [])
+  slides[0].onfinish()
+  assert.ok(!dialog.open)
+  tap(canvas, 832, 60)
+  press(ws, PAD_B)
+  ws.receive('off')
+  assert.ok(!dialog.open)
+  assert.equal(slides[1].onfinish, null)
+})
+
+test('manual follows the selection in the menu and for an unidentified game, never across RESET', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ language: 'ru' }))
+  const { window, canvas, dialog } = await open('manual')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  press(ws, 705)
+  tap(canvas, 832, 60)
+  assert.equal(dialog.fields.strong.textContent, 'CLV-P-NABVE')
+  dialog.fields['#back'].onclick!()
+  press(ws, 706)
+  press(ws, 704)
+  press(ws, PAD_A)
+  assert.ok(dialog.open)
+  assert.equal(dialog.fields.strong.textContent, 'CLV-P-NABVE')
+  press(ws, PAD_B)
+  assert.ok(!dialog.open)
+  window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'Enter' }))
+  assert.ok(dialog.open)
+  ws.receive('playing -')
+  assert.ok(!dialog.open)
+  tap(canvas, 832, 60)
+  assert.equal(dialog.fields.strong.textContent, 'CLV-P-NABVE')
+  dialog.fields['#back'].onclick!()
+  pointer(canvas, 'pointerdown', 832, 60)
+  ws.receive('menu')
+  pointer(canvas, 'pointerup', 832, 60)
+  assert.ok(!dialog.open)
+  assert.deepEqual(ws.sent, [])
+})
+
+test('A opens the manual on pause, directions and zoom stay inside it, B preserves the temporary point', async t => {
+  storage.clear()
+  const { window, canvas, dialog } = await open('manual-paused')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  await Promise.resolve()
+  ws.receive('point CLV-P-HABVJ 87 -')
+  ws.receive('menu')
+  for (const key of [706, 704, PAD_A]) press(ws, key)
+  assert.ok(dialog.open)
+  assert.equal(dialog.fields.strong.textContent, 'CLV-P-HABVJ')
+  await new Promise(resolve => setImmediate(resolve))
+  const page = () => dialog.fields.output.textContent
+  assert.equal(page(), '1 / 3')
+  press(ws, 704)
+  assert.equal(page(), '1 / 3')
+  press(ws, 705)
+  assert.equal(page(), '2 / 3')
+  press(ws, PAD_A)
+  assert.ok(dialog.zoomed)
+  for (const key of [707, 705, 315, 314]) press(ws, key)
+  assert.equal(page(), '2 / 3')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.deepEqual(ws.sent, [])
+  press(ws, PAD_B)
+  assert.ok(!dialog.open)
+  for (const key of [PAD_B, 707, 315]) press(ws, key)
+  assert.deepEqual(ws.sent, ['resume famicom CLV-P-HABVJ rgb'])
+})
+
+test('an NES reconnect restores the running card and its temporary point can be saved and resumed', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ display: 'av' }))
+  const { window, canvas, fades } = await open('nes-point')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  let ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('playing CLV-P-NABVE')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  tap(canvas, 512, 360)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  window.dispatchEvent(new Event('online'))
+  ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('point -')
+  ws.receive('playing CLV-P-NABVE')
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  assert.deepEqual(ws.queries, ['slots nes CLV-P-NABVE'])
+  ws.receive('point CLV-P-NABVE 108 -')
+  ws.receive('menu')
+  assert.equal(fades.length, 0)
+  assert.deepEqual(ws.queries, Array(2).fill('slots nes CLV-P-NABVE'))
+  press(ws, 707)
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, [])
+  ws.receive('slots CLV-P-NABVE ' + JSON.stringify([firstPoint, null, null, null]))
+  press(ws, 705) // Start on position one, move to the empty second position.
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, ['save nes CLV-P-NABVE 1 -'])
+  ws.receive('slots CLV-P-NABVE ' + JSON.stringify([firstPoint, newPoint, null, null]))
+  ws.receive('point -')
+  press(ws, 315)
+  assert.equal(ws.sent[1], 'resume nes CLV-P-NABVE 1 abcdef0123456789 av')
+})
+
+test('display choices are confirmed per model and only appended to launch and resume', async t => {
+  storage.clear()
+  storage.set('classic-mini.famicom', JSON.stringify({ code: 'CLV-P-HABVJ', display: 'invalid' }))
+  const { window } = await open('display-mode')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  const buttons = (...codes: number[]) => codes.forEach(code => press(ws, code))
+  // Merely moving the cursor and backing out must not override Pixel.
+  buttons(706, PAD_A, 705, PAD_B, PAD_B, 315)
+  assert.equal(ws.sent[0], 'launch famicom CLV-P-HABVJ rgb')
+  ws.receive('error unavailable')
+  buttons(706, PAD_A, 704, PAD_A)
+  assert.equal(saved().display, 'rf')
+  buttons(PAD_B, PAD_B, 315)
+  assert.equal(ws.sent[1], 'launch famicom CLV-P-HABVJ rf')
+  ws.receive('error unavailable')
+  ws.receive('off')
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  press(ws, PAD_A)
+  assert.equal(ws.sent[2], 'launch nes CLV-P-NAAAE rgb')
+  ws.receive('off')
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 108 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(ws.queries.at(-1), 'slots famicom CLV-P-HABVJ')
+  ws.receive(slots(null, null, null, null))
+  buttons(707, PAD_A)
+  assert.equal(ws.sent[3], 'save famicom CLV-P-HABVJ 0 -')
+  ws.receive(slots(newPoint, null, null, null))
+  ws.receive('point -')
+  press(ws, 315)
+  assert.equal(ws.sent[4], 'resume famicom CLV-P-HABVJ 0 abcdef0123456789 rf')
+})
+
+test('touch selects either display card directly, with no action in the gap or margins', async t => {
+  storage.clear()
+  const { window, canvas, tick } = await open('display-touch')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  const mode = () => JSON.parse(storage.get('classic-mini.nes')!).display
+  tap(canvas, 448, 60)
+  tap(canvas, 448, 60)
+  tick(performance.now() + 300)
+  tap(canvas, 448, 360)
+  assert.equal(mode(), 'av')
+  tap(canvas, 640, 360)
+  tap(canvas, 110, 475)
+  assert.equal(mode(), 'av')
+  tap(canvas, 832, 540)
+  assert.equal(mode(), 'rgb')
+  // A swipe only moves the cursor. The HUD's A button confirms it.
+  pointer(canvas, 'pointerdown', 750, 360)
+  pointer(canvas, 'pointerup', 550, 360)
+  assert.equal(mode(), 'rgb')
+  tap(canvas, 1160, 74)
+  assert.equal(mode(), 'av')
+  tap(canvas, 1085, 74)
+  press(ws, PAD_B)
+  press(ws, 315)
+  assert.deepEqual(ws.sent, ['launch nes CLV-P-NAAAE av'])
+})
+
+test('a saved NES analog selection always launches with composite video', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ display: 'rf' }))
+  const { window } = await open('display-composite')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  for (const previous of ['rf', 'av']) {
+    assert.equal(JSON.parse(storage.get('classic-mini.nes')!).display, previous)
+    ws.receive('nes')
+    ws.receive('menu')
+    await Promise.resolve()
+    press(ws, 315)
+    ws.receive('off')
+  }
+  assert.deepEqual(ws.sent, Array(2).fill('launch nes CLV-P-NAAAE av'))
+})
+
+test('a temporary point restores its game, but START on Home starts a new game', async t => {
+  storage.clear()
+  const { window, canvas, fades, label, tick } = await open('point-reset')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing -')
+  ws.receive('point CLV-P-HABVJ 108 iVBORw0KGgo=')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.equal(canvas.hidden, false)
+  assert.equal(fades.length, 1)
+  assert.equal(fades[0].cancelled, false)
+  assert.deepEqual(saved().history, {})
+  assert.deepEqual(ws.queries, ['slots famicom CLV-P-HABVJ'])
+  press(ws, 315)
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, ['launch famicom CLV-P-HABVJ rgb'])
+  canvas.sprites.length = 0
+  tick(performance.now() + 55)
+  assert.ok(canvas.sprites.includes('smoke_64'))
+  assert.ok(!canvas.sprites.includes('resume_card_float_home'))
+  ws.receive(slots(firstPoint, null, null, null))
+  ws.receive('error unavailable')
+  assert.equal(label.textContent, 'Игра недоступна')
+  canvas.sprites.length = 0
+  tick(performance.now() + 110)
+  assert.ok(canvas.sprites.includes('resume_card_float_home'))
+  assert.ok(!canvas.sprites.includes('smoke_64'))
+  // An unsuccessful launch leaves the point available for manual saving.
+  press(ws, 707)
+  press(ws, 705)
+  press(ws, PAD_A)
+  assert.equal(ws.sent[1], 'save famicom CLV-P-HABVJ 1 -')
+  ws.receive('error save')
+  assert.equal(label.textContent, 'Не удалось сохранить точку')
+  press(ws, PAD_B)
+  assert.equal(fades.length, 1)
+  press(ws, 315)
+  assert.equal(ws.sent[2], 'launch famicom CLV-P-HABVJ rgb')
+  ws.receive('launching CLV-P-HABVJ')
+  ws.receive('playing CLV-P-HABVJ')
+  ws.receive('menu')
+  assert.equal(ws.queries.length, 3)
+  ws.receive(slots(firstPoint, null, null, null))
+  press(ws, 707)
+  press(ws, PAD_A)
+  assert.equal(ws.sent[3], 'resume famicom CLV-P-HABVJ 0 0123456789abcdef rgb')
+})
+
+test('START continues the floating point, B goes back to its card from another game', async t => {
+  storage.clear()
+  const { window, canvas, tick } = await open('floating-start')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 7 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  press(ws, 705)
+  assert.notEqual(canvas.name, 'CLV-P-HABVJ')
+  press(ws, PAD_B)
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  press(ws, 707)
+  press(ws, 315)
+  assert.deepEqual(ws.sent, ['resume famicom CLV-P-HABVJ rgb'])
+  tick(performance.now() + 95)
+  assert.ok(!canvas.sprites.includes('smoke_64'))
+})
+
+test('lock, swap, and confirm trash by revision without launching the selected game', async t => {
+  storage.clear()
+  const { window, canvas } = await open('slot-edits')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  const game = 'CLV-P-HABVJ'
+  ws.receive('famicom')
+  ws.receive('menu ' + game)
+  await Promise.resolve()
+  ws.receive(slots(firstPoint, newPoint, null, null))
+  const buttons = (...codes: number[]) => codes.forEach(code => press(ws, code))
+  buttons(707, 707, 707)
+  assert.deepEqual(ws.sent, ['lock famicom ' + game + ' 0 ' + firstPoint.id])
+  const locked = { ...firstPoint, id: '0000000000000123', locked: true }
+  ws.receive(slots(locked, newPoint, null, null))
+  ws.receive('edited ' + game + ' lock ' + firstPoint.id)
+  buttons(314, 705, PAD_A)
+  assert.equal(ws.sent[1], 'move famicom ' + game + ' 0 ' + locked.id + ' 1 ' + newPoint.id)
+  const swap = { ...locked, id: '0000000000000456' }
+  const other = { ...newPoint, id: '0000000000000789' }
+  ws.receive(slots(other, swap, null, null))
+  ws.receive('edited ' + game + ' move ' + locked.id)
+  buttons(704, 314, 704, PAD_A, PAD_A) // Default is Cancel.
+  assert.equal(ws.sent.length, 2)
+  pointer(canvas, 'pointerdown', 784, 492)
+  buttons(PAD_A)
+  const originalNow = performance.now.bind(performance)
+  const clock = t.mock.method(performance, 'now', () => originalNow() + 300)
+  pointer(canvas, 'pointerup', 784, 492)
+  clock.mock.restore()
+  assert.equal(ws.sent.length, 2)
+  buttons(705, PAD_A)
+  assert.equal(ws.sent[2], 'delete famicom ' + game + ' 0 ' + other.id)
+  ws.receive(slots(null, swap, null, null))
+  ws.receive('edited ' + game + ' delete ' + other.id)
+  press(ws, 315)
+  assert.equal(ws.sent[3], 'resume famicom ' + game + ' 1 ' + swap.id + ' rgb')
+})
+
+test('the floating card only opens slots, saving waits for the server, then A/START resume', async t => {
+  storage.clear()
+  const { window, canvas, label } = await open('point-touch')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 108 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  tap(canvas, 159, 588)
+  ws.receive('slots CLV-P-HAAUJ [null,null,null,null]')
+  ws.receive('slots CLV-P-HABVJ [null,null,null]')
+  press(ws, PAD_A)
+  pointer(canvas, 'pointerdown', 510, 540)
+  ws.receive(slots(firstPoint, null, null, null))
+  pointer(canvas, 'pointerup', 510, 540)
+  assert.deepEqual(ws.sent, [])
+  press(ws, PAD_B)
+  tap(canvas, 159, 588)
+  tap(canvas, 1030, 540)
+  press(ws, PAD_A)
+  press(ws, PAD_B)
+  press(ws, 315)
+  assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 3 -'])
+  ws.receive(slots(firstPoint, null, null, newPoint))
+  press(ws, 315)
+  assert.equal(ws.sent.length, 1)
+  ws.receive('point -')
+  assert.equal(ws.sent.length, 1)
+  assert.deepEqual(saved().history, {})
+  press(ws, 315)
+  assert.equal(ws.sent[1], 'resume famicom CLV-P-HABVJ 3 abcdef0123456789 rgb')
+  ws.receive('error resume')
+  assert.equal(label.textContent, 'Не удалось продолжить игру')
+  press(ws, 705)
+  press(ws, PAD_A)
+  assert.equal(ws.sent[2], 'resume famicom CLV-P-HABVJ 0 0123456789abcdef rgb')
+  ws.receive('error resume')
+  tap(canvas, 1030, 540)
+  assert.equal(ws.sent[3], 'resume famicom CLV-P-HABVJ 3 abcdef0123456789 rgb')
+  ws.receive('error resume')
+  press(ws, PAD_B)
+  press(ws, 705)
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  assert.equal(ws.queries.at(-1), 'slots famicom CLV-P-HAAUJ')
+  ws.receive(slots(firstPoint, null, null, newPoint))
+  press(ws, 707)
+  press(ws, PAD_A)
+  assert.equal(ws.sent.length, 4)
+})
+
+test('an occupied position requires an uninterrupted hold by touch or the controller', async t => {
+  storage.clear()
+  const { window, canvas, tick } = await open('point-hold')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 108 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive(slots(null, null, firstPoint, null))
+  press(ws, 707)
+  tap(canvas, 770, 540)
+  pointer(canvas, 'pointerdown', 770, 540)
+  tick(performance.now() + 230)
+  pointer(canvas, 'pointermove', 700, 540)
+  tick(performance.now() + 1200)
+  pointer(canvas, 'pointerup', 700, 540)
+  assert.deepEqual(ws.sent, [])
+  window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyZ' }))
+  window.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyZ', ctrlKey: true }))
+  tick(performance.now() + 600)
+  assert.deepEqual(ws.sent, [])
+  const queries = ws.queries.length
+  ws.receive('key 2 304 1')
+  tick(performance.now() + 420)
+  assert.equal(ws.queries.length, queries + 1)
+  assert.deepEqual(ws.sent, [])
+  // Delayed key-up must cancel the overwrite before the server replies.
+  ws.receive('key 2 304 0')
+  ws.receive(slots(null, null, firstPoint, null))
+  tick(performance.now() + 500)
+  assert.deepEqual(ws.sent, [])
+  ws.receive('key 2 304 1')
+  ws.receive('key 2 304 1')
+  tick(performance.now() + 1050)
+  assert.deepEqual(ws.sent, [])
+  ws.receive(slots(null, null, firstPoint, null))
+  tick(performance.now() + 2050)
+  ws.receive('key 2 304 0')
+  assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 2 0123456789abcdef'])
+  ws.receive('error save')
+  pointer(canvas, 'pointerdown', 770, 540)
+  tick(performance.now() + 1050)
+  ws.receive(slots(null, null, newPoint, null))
+  ws.receive('point -')
+  pointer(canvas, 'pointerup', 770, 540)
+  assert.deepEqual(ws.sent, Array(2).fill('save famicom CLV-P-HABVJ 2 0123456789abcdef'))
+  tap(canvas, 770, 540)
+  assert.equal(ws.sent[2], 'resume famicom CLV-P-HABVJ 2 abcdef0123456789 rgb')
+})
+
+test('point snapshot on reconnection, expired state on power off and invalid duration', async t => {
+  storage.clear()
+  const { window, canvas, fades } = await open('point-reconnect')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  let ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing -')
+  await Promise.resolve()
+  window.dispatchEvent(new Event('online'))
+  ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 0 -')
+  assert.equal(canvas.hidden, true)
+  ws.receive('menu')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.deepEqual(ws.queries, ['slots famicom CLV-P-HABVJ'])
+  assert.equal(fades.length, 0)
+  press(ws, 705)
+  window.dispatchEvent(new Event('online'))
+  ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 0 -')
+  ws.receive('menu')
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  assert.deepEqual(ws.queries, ['slots famicom CLV-P-HAAUJ'])
+  assert.equal(fades.length, 0)
+  press(ws, 704)
+  ws.receive('stopping')
+  ws.receive('off')
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ -1 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive(slots(null, null, null, null))
+  press(ws, 707)
+  press(ws, PAD_A)
+  press(ws, PAD_B)
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, ['launch famicom CLV-P-HABVJ rgb'])
+})
+
+test('suspend errors leave a running core in control and keep the tablet usable', async t => {
+  storage.clear()
+  const { window, canvas, fades, label } = await open('point-error')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('playing CLV-P-HABVJ')
+  await Promise.resolve()
+  ws.receive('error slots')
+  assert.equal(label.textContent, 'Нет свободного служебного слота MiSTer')
+  assert.equal(label.hidden, false)
+  ws.receive('error full')
+  assert.equal(label.textContent, 'Нет свободного служебного слота MiSTer')
+  ws.receive('error suspend')
+  assert.equal(label.textContent, 'Не удалось создать временную точку')
+  assert.equal(label.hidden, false)
+  assert.equal(canvas.hidden, false)
+  assert.equal(fades.length, 0)
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, [])
+  ws.receive('menu')
+  assert.equal(label.hidden, true)
+  assert.equal(canvas.hidden, false)
+  ws.receive('error full')
+  assert.equal(label.textContent, 'Нет свободного служебного слота MiSTer')
+  ws.receive('error slots')
+  assert.equal(label.textContent, 'Не удалось загрузить сохранения')
+  press(ws, 707)
+  assert.deepEqual(ws.queries, Array(3).fill('slots famicom CLV-P-HABVJ'))
+  ws.receive(slots(null, firstPoint, null, null))
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, ['resume famicom CLV-P-HABVJ 1 0123456789abcdef rgb'])
+  ws.receive('launching CLV-P-HABVJ')
+  ws.receive('error slots')
+  assert.equal(label.textContent, 'Нет свободного служебного слота MiSTer')
+  assert.equal(canvas.hidden, false)
+})
+
+test('model change requires fresh server status and isolates history per console', async t => {
+  storage.clear()
+  const { canvas, window } = await open('swap')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive('key 1 705 1')
+  ws.receive('off')
+  assert.equal(canvas.hidden, true)
+  ws.receive('nes')
+  await Promise.resolve()
+  ws.receive('key 1 304 1')
+  assert.deepEqual(ws.sent, [])
+  ws.receive('menu')
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.name, 'CLV-P-NAAAE')
+  ws.receive('key 1 315 1')
+  assert.deepEqual(ws.sent, ['launch nes CLV-P-NAAAE rgb'])
+  ws.receive('launching CLV-P-NAAAE')
+  ws.receive('playing CLV-P-NAAAE')
+  assert.equal(saved().code, 'CLV-P-HABVJ')
+  assert.deepEqual(saved().history, {})
+  const nes = JSON.parse(storage.get('classic-mini.nes')!)
+  assert.equal(nes.history['CLV-P-NAAAE'].playCount, 1)
+})
+
+test('preview never creates a WebSocket, including on launch or reconnect', async () => {
+  const count = sockets.length
+  const { canvas, window } = await open('?preview=famicom')
+  assert.equal(canvas.hidden, false)
+  window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'Enter' }))
+  window.dispatchEvent(new Event('online'))
+  window.dispatchEvent(new Event('pagehide'))
+  assert.equal(sockets.length, count)
+})
+
+test('shutdown displays the system image until USB detaches and blocks launches', async t => {
+  const { window, canvas, label, fades } = await open('power-cycle')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive('stopping')
+  ws.receive('menu')
+  assert.equal(canvas.hidden, true)
+  assert.equal(label.hidden, false)
+  assert.equal(label.image?.src, '/classic-mini/mini/shutdown.png')
+  assert.equal(label.image?.alt, 'SHUTTING DOWN...')
+  ws.receive('key 2 315 1')
+  ws.receive('off')
+  assert.equal(label.textContent, 'консоль выключена')
+  ws.receive('connecting')
+  ws.receive('menu')
+  ws.receive('key 1 304 1')
+  assert.equal(label.hidden, false)
+  assert.equal(label.textContent, 'консоль выключена')
+  assert.equal(fades.length, 1)
+  assert.equal(canvas.hidden, true)
+  assert.deepEqual(ws.sent, [])
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, false)
+  assert.equal(label.hidden, true)
+  assert.equal(fades.length, 2)
+})
+
+test('silent startup fades immediately and only repeats on a power cycle or model change', async t => {
+  const { window, fades, canvas } = await open('startup')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  let ws = sockets.at(-1)!
+  ws.receive('famicom')
+  await Promise.resolve()
+  assert.equal(fades.length, 0)
+  ws.receive('menu')
+  assert.equal(fades[0].delay, 0)
+  assert.equal(fades[0].duration, 300)
+  const first = canvas.name
+  ws.receive('key 2 705 1')
+  assert.equal(fades[0].cancelled, true)
+  assert.equal(canvas.style.opacity, '')
+  assert.notEqual(canvas.name, first)
+  ws.receive('key 2 705 0')
+  ws.receive('famicom')
+  ws.receive('menu')
+  window.dispatchEvent(new Event('online'))
+  ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  assert.equal(fades.length, 1)
+  ws.receive('off')
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(fades.length, 2)
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(fades.length, 3)
+})
+
+test('joining a launch shows the running game without repeating the startup fade on RESET', async t => {
+  storage.clear()
+  const { window, canvas, fades } = await open('return-fade')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('launching CLV-P-HABVJ')
+  await Promise.resolve()
+  assert.equal(canvas.hidden, true)
+  ws.receive('playing CLV-P-HABVJ')
+  assert.equal(fades.length, 0)
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.style.opacity, '')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  ws.receive('menu CLV-P-HABVJ')
+  ws.receive('famicom')
+  ws.receive('menu')
+  assert.equal(fades.length, 0)
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.style.opacity, '')
+  ws.receive('off')
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(fades.length, 1)
+  assert.equal(canvas.hidden, false)
+  assert.equal(canvas.style.opacity, '0')
+  ws.receive('off')
+  assert.equal(canvas.hidden, true)
+  assert.equal(fades[0].cancelled, true)
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(fades.length, 2)
+  fades[0].onfinish!()
+  assert.equal(canvas.style.opacity, '0')
+  fades[1].onfinish!()
+  assert.equal(canvas.style.opacity, '')
+  assert.equal(canvas.hidden, false)
+})
+
+test('touch input follows the visible menu and cancels across resize', async t => {
+  storage.clear()
+  const { canvas, window } = await open('touch')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  function pointer(type: string, x: number, y: number) {
+    canvas.dispatchEvent(Object.assign(new Event(type), {
+      pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y,
+    }))
+  }
+  const first = canvas.name
+  for (const [width, height] of [[1280, 480], [1180, 820], [1024, 768], [768, 1024], [844, 390]]) {
+    canvas.resize(width, height)
+    const scale = canvas.rect.width / 1280
+    const x = canvas.rect.left + 512 * scale
+    pointer('pointerdown', x, height / 2)
+    window.dispatchEvent(new Event('resize'))
+    pointer('pointerup', x, height / 2)
+    assert.equal(canvas.name, first)
+    pointer('pointerdown', x, height / 2)
+    pointer('pointerup', x, height / 2)
+    assert.notEqual(canvas.name, first)
+    pointer('pointerdown', x, height / 2)
+    pointer('pointerup', x + scale * 80, height / 2)
+    assert.equal(canvas.name, first)
+  }
+  assert.deepEqual(ws.sent, [])
+})
+
+test('standby sound and menu playback across power cycles and Reset', async t => {
+  const active = new Set<object>()
+  const starts: { when: number, loop: boolean, name: string }[] = []
+  let context!: AudioContext
+  class AudioContext {
+    state = 'running'
+    onstatechange?: () => void
+    constructor() { context = this }
+    async resume() {
+      await Promise.resolve()
+      this.state = 'running'
+      this.onstatechange?.()
+    }
+    currentTime = 23
+    decodeAudioData(name: string) { return { name, duration: name === 'boot' ? 87826 / 44100 : 1 } }
+    createBufferSource() {
+      return {
+        loop: false,
+        buffer: { name: '' },
+        connect() {},
+        start(when: number) {
+          active.add(this)
+          starts.push({ when, loop: this.loop, name: this.buffer.name })
+        },
+        stop() { active.delete(this) },
+      }
+    }
+  }
+  const originalFetch = globalThis.fetch
+  let finishHome!: () => void
+  const homeReady = new Promise<void>(resolve => { finishHome = resolve })
+  Object.assign(globalThis, {
+    AudioContext,
+    fetch: async (url: string) => {
+      if (url.endsWith('home.wav')) await homeReady
+      return { arrayBuffer: () => url.split('/').pop()!.split('.')[0] }
+    },
+  })
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    Reflect.deleteProperty(globalThis, 'AudioContext')
+  })
+  const { window, fades, canvas, tick, standby, mute } = await open('audio')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('off')
+  assert.equal(standby.hidden, false)
+  assert.equal(mute.dataset.muted, 'false')
+  ws.receive('connecting')
+  assert.equal(standby.hidden, false)
+  ws.receive('menu')
+  assert.equal(active.size, 0)
+  assert.equal(fades.length, 0)
+  ws.receive('famicom')
+  assert.equal(standby.hidden, true)
+  // No touch is necessary when the browser already permits audio.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(active.size, 0)
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.deepEqual(starts, [{ name: 'boot', when: 23.02, loop: false }])
+  assert.equal(fades[0].delay, (starts[0].when - 23) * 1000)
+  assert.equal(fades[0].duration, 300)
+  finishHome()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(starts, [
+    { name: 'boot', when: 23.02, loop: false },
+    { name: 'home', when: 23.02 + 87826 / 44100, loop: true },
+  ])
+  assert.equal(fades.length, 1)
+  window.dispatchEvent(new Event('pointerdown'))
+  ws.receive('famicom')
+  ws.receive('menu')
+  assert.equal(active.size, 2)
+  assert.equal(starts.length, 2)
+  const first = canvas.name
+  ws.receive('key 1 705 1')
+  assert.equal(fades[0].cancelled, true)
+  assert.notEqual(canvas.name, first)
+  assert.equal(active.size, 3)
+  ws.receive('stopping')
+  assert.equal(standby.hidden, true)
+  assert.equal(active.size, 0)
+  ws.receive('off')
+  assert.equal(active.size, 0)
+  ws.receive('famicom')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.equal(active.size, 2)
+  assert.equal(fades[1].delay, (starts[3].when - 23) * 1000)
+  ws.receive('playing -')
+  assert.equal(active.size, 0)
+  assert.equal(fades[1].cancelled, true)
+  assert.equal(canvas.hidden, false)
+  tap(canvas, 448, 60)
+  tap(canvas, 448, 60)
+  tap(canvas, 448, 360)
+  assert.equal(active.size, 0)
+  ws.receive('menu')
+  assert.equal(fades.length, 2)
+  assert.equal(active.size, 2)
+  press(ws, 705)
+  assert.equal(active.size, 3)
+  assert.deepEqual(starts.map(s => s.name), ['boot', 'home', 'cursor', 'boot', 'home', 'boot', 'home', 'cursor'])
+
+  const screens = []
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => Reflect.deleteProperty(globalThis, 'matchMedia'))
+  Object.assign(document, { body: {
+    animate(frames, options) {
+      const animation = { frames, ...options, cancel() {} }
+      screens.push(animation)
+      return animation
+    },
+  } })
+  const code = canvas.name
+  const now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  press(ws, PAD_A)
+  ws.receive('launching ' + code)
+  tick(now + 99)
+  assert.ok(active.size > 0)
+  tick(now + 100)
+  assert.equal(active.size, 0)
+  assert.equal(screens.length, 0)
+  ws.receive('playing ' + code)
+  assert.equal(screens[0].duration, fades[0].duration)
+  assert.equal(screens[0].delay, 0)
+  ws.receive('point ' + code + ' 10 -')
+  ws.receive('menu')
+  assert.equal(screens[1].duration, 100)
+  assert.equal(active.size, 0)
+  screens[1].onfinish()
+  assert.equal(screens[2].duration, fades[0].duration)
+  assert.equal(screens[2].delay, fades[0].delay)
+  assert.equal(screens[2].easing, 'linear')
+  assert.deepEqual(starts.slice(-2), starts.slice(0, 2))
+  const played = starts.length
+  ws.receive('menu')
+  assert.equal(starts.length, played)
+  window.dispatchEvent(new Event('online'))
+  sockets.at(-1)!.receive('famicom')
+  sockets.at(-1)!.receive('menu')
+  assert.deepEqual(starts.slice(played).map(s => s.name), ['home'])
+
+  await t.test('a blocked speaker unlocks silently and explicit mute survives taps and Reset', async () => {
+    const live = sockets.at(-1)!
+    live.receive('off')
+    context.state = 'suspended'
+    context.onstatechange!()
+    assert.equal(mute.dataset.muted, 'true')
+    assert.equal(mute.ariaLabel, 'Включить звук меню')
+    mute.click()
+    await Promise.resolve()
+    assert.equal(mute.dataset.muted, 'false')
+    assert.equal(mute.ariaLabel, 'Выключить звук меню')
+    assert.equal(active.size, 0)
+    const before = starts.length
+    mute.click()
+    assert.equal(mute.dataset.muted, 'true')
+    window.dispatchEvent(new Event('pointerdown'))
+    live.receive('famicom')
+    live.receive('menu')
+    await Promise.resolve()
+    press(live, 705)
+    live.receive('playing -')
+    live.receive('menu')
+    assert.equal(starts.length, before)
+    live.receive('off')
+    assert.equal(mute.dataset.muted, 'true')
+    mute.click()
+    assert.equal(active.size, 0)
+    live.receive('famicom')
+    live.receive('menu')
+    await Promise.resolve()
+    assert.deepEqual(starts.slice(before).map(s => s.name), ['boot', 'home'])
+  })
+})

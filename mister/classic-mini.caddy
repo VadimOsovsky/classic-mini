@@ -1,0 +1,33 @@
+# Import inside the Playroom HTTPS site. Only the Pages origin may access Mini.
+@classicMini {
+	header Origin https://vadimosovsky.github.io
+	path /classic-mini/ws /classic-mini/mini/*
+	method GET HEAD OPTIONS
+}
+handle @classicMini {
+	header {
+		Access-Control-Allow-Origin https://vadimosovsky.github.io
+		Access-Control-Expose-Headers "Accept-Ranges, Content-Range, Content-Length"
+		+Vary Origin
+	}
+	@miniPreflight method OPTIONS
+	header @miniPreflight {
+		Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+		Access-Control-Allow-Headers Range
+		Access-Control-Allow-Private-Network true
+	}
+	route {
+		respond @miniPreflight 204
+		handle /classic-mini/ws {
+			reverse_proxy 127.0.0.1:8196 {
+				header_up Host 127.0.0.1:8196
+				header_up Origin http://127.0.0.1:8196
+			}
+		}
+		handle_path /classic-mini/mini/* {
+			root * /media/fat/linux/classic-mini/web/mini
+			header Cache-Control "private, no-cache"
+			file_server
+		}
+	}
+}

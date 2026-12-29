@@ -1,0 +1,12 @@
+# Локальные копии ресурсов консолей и рабочие файлы импорта
+/assets/*
+!/assets/README.md
+/.import/
+
+/node_modules/
+/dist/
+/web/public/mini/
+.env*
+*.local
+*.log
+__pycache__/

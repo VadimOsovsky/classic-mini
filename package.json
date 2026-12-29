@@ -1,0 +1,28 @@
+{
+  "name": "classic-mini",
+  "private": true,
+  "packageManager": "yarn@1.22.22",
+  "type": "module",
+  "scripts": {
+    "prepare:menu": "node scripts/prepare-menu.mjs",
+    "prepare:manuals": "node scripts/prepare-menu.mjs && node scripts/prepare-manuals.mjs",
+    "predev": "node scripts/prepare-menu.mjs",
+    "predev:wifi": "node scripts/prepare-menu.mjs",
+    "prebuild": "node scripts/prepare-menu.mjs",
+    "dev": "vite",
+    "dev:wifi": "node scripts/dev-wifi.mjs",
+    "build": "tsc --noEmit && vite build",
+    "build:pages": "tsc --noEmit && vite build --mode pages",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.2",
+    "vite-plugin-pwa": "2.0.0",
+    "workbox-build": "7.4.1",
+    "workbox-window": "7.4.1"
+  },
+  "dependencies": {
+    "pdfjs-dist": "5.6.205"
+  }
+}

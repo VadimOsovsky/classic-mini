@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-title" content="Classic Mini">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" href="./power.svg">
+    <link rel="stylesheet" href="./src/standby.css">
+    <title>Classic Mini</title>
+    <style>
+      @font-face {
+        font-family: ClassicInter; font-weight: 500; font-display: swap;
+        src: url('/fonts/inter/medium.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: ClassicJP; font-weight: 500; font-display: swap;
+        src: url('/fonts/mplus2/medium.woff2') format('woff2');
+      }
+      html { background: #000; color-scheme: dark; }
+      body {
+        margin: 0; height: 100vh; height: 100dvh; box-sizing: border-box;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right)
+          env(safe-area-inset-bottom) env(safe-area-inset-left);
+        display: grid; grid-template: 100% / 100%; place-items: center; container-type: size; overflow: hidden;
+      }
+      body, button { font: 500 1rem/1.4 ClassicInter, ClassicJP, sans-serif; }
+      main { font-size: clamp(18px, 2.4vw, 32px); color: #aaa; text-align: center; }
+      body > canvas, main img {
+        width: min(100vw, 177.77778vh); width: min(100vw, 177.77778dvh);
+        width: min(100cqw, 100cqh * 16 / 9);
+        user-select: none; -webkit-user-select: none;
+      }
+      main[data-state="stopping"]:not([hidden]) {
+        width: 100%; height: 100%; display: grid; grid-template: 100% / 100%;
+        place-items: center; overflow: hidden;
+      }
+      main img {
+        display: block; height: auto; aspect-ratio: 16 / 9; image-rendering: pixelated;
+        /* Crop only black margins on small screens. At 2/3 size the letters are 14 px tall. */
+        min-width: min(853.333px, 220cqw, 300cqh);
+      }
+      body > canvas {
+        grid-area: 1 / 1; touch-action: none;
+        /* Grow the menu vertically from 16:9 to 4:3 within the safe area. */
+        height: min(100vh, 75vw); height: min(100dvh, 75vw);
+        height: min(100cqh, 75cqw);
+      }
+      body > canvas:not([hidden]) { display: block; }
+      #reset, #disk {
+        grid-area: 1 / 1; position: relative; width: min(43.75cqw, 77.77778cqh);
+        /* The frame is centred at y=54 in the 120 px canvas, above the shadow. */
+        transform: translateY(5%);
+        border: 0; padding: 0; background: transparent; cursor: pointer; touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent; user-select: none; container-type: inline-size;
+      }
+      /* 560 + 24 + 156 logical px, centred as one row on the 1280 × 720 screen. */
+      #reset[data-disk] { translate: -16.071429% 0; }
+      #disk {
+        width: min(12.1875cqw, 21.666667cqh);
+        translate: 187.179487% 0;
+      }
+      #disk canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+      #disk::after {
+        content: ''; position: absolute; inset: 0 0 10%; pointer-events: none;
+        background: url('./src/menu/fds-frames.png') no-repeat 0 0 / 1100% 100%;
+        image-rendering: pixelated;
+      }
+      #disk[data-side="B"]::after { background-position-x: 100%; }
+      #disk:active { transform: translateY(10%); }
+      #reset canvas {
+        display: block; width: 100%; height: auto;
+        pointer-events: none; image-rendering: pixelated;
+      }
+      #reset .caption {
+        position: absolute; inset: 5% 0 15%; display: flex; align-items: center; justify-content: center;
+        gap: 3.75cqw; font-size: 8cqw; line-height: 1; white-space: nowrap; color: white;
+        pointer-events: none;
+      }
+      /* Balance the main line with the descenders of р and у on both consoles. */
+      #reset:lang(ru) .label { position: relative; bottom: .055em; }
+      #reset:lang(nl) .label { position: relative; bottom: .105em; }
+      #reset:lang(ja) .label { position: relative; bottom: .04em; }
+      #reset svg { width: 9.107143%; height: 50%; fill: #2bfffe; shape-rendering: crispEdges; }
+      #reset:enabled:hover, #disk:enabled:hover { filter: brightness(1.12); }
+      #reset:active, #reset:disabled { transform: translateY(10%); }
+      #reset:disabled, #disk:disabled { cursor: progress; }
+      #reset[hidden], #disk[hidden] { pointer-events: none; }
+      @media (prefers-reduced-motion: no-preference) {
+        #disk::after { transition: background-position-x 500ms steps(10); }
+        #disk:not([hidden]) { animation: disk-in 167ms steps(5); }
+        @keyframes disk-in { from { clip-path: inset(25% 35%); } to { clip-path: inset(0); } }
+        #reset:disabled svg { animation: waiting 600ms steps(2) 200ms infinite alternate; }
+        @keyframes waiting { to { translate: -12% 0; } }
+        main:not([hidden])[style] { animation: notice 2s steps(6) both; }
+        @keyframes notice {
+          0%, 100% { clip-path: inset(50% 0); }
+          8%, 92% { clip-path: inset(0); }
+        }
+      }
+      dialog {
+        box-sizing: border-box; width: 100%; height: 100%; max-width: none; max-height: none;
+        margin: 0; border: 0; padding: inherit; background: #000; color: white;
+        font: inherit;
+      }
+      dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+      dialog::backdrop { background: transparent; }
+      dialog header {
+        display: flex; align-items: center; padding: 6px 12px; border-bottom: 4px solid white;
+        user-select: none; font-size: clamp(16px, 1.8vw, 24px);
+      }
+      dialog button {
+        display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 48px; height: 48px;
+        border: 0; background: none; font: inherit; color: inherit; cursor: pointer; touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
+      dialog button:disabled { color: #555; cursor: default; }
+      @media (hover: hover) { dialog button:enabled:hover { background: #0073ef; } }
+      dialog button:focus-visible { background: #122345; outline: 3px solid #2bfffe; outline-offset: -3px; }
+      dialog button:enabled:active { background: #0073ef; translate: 0 3px; }
+      dialog button b {
+        width: 30px; line-height: 30px; background: #757575; font-size: 19px;
+        clip-path: path('M6 0H24V3H27V6H30V24H27V27H24V30H6V27H3V24H0V6H3V3H6Z');
+      }
+      #prev::before, #next::before {
+        content: ''; width: 15px; height: 27px; background: currentColor;
+        clip-path: path('M0 0h3v3h3v3h3v3h3v3h3v3h-3v3h-3v3h-3v3h-3v3H0Z');
+      }
+      #prev::before { transform: scaleX(-1); }
+      #zoom::before { content: ''; width: 21px; height: 3px; background: currentColor; }
+      #zoom[aria-pressed="false"]::after {
+        content: ''; position: absolute; width: 3px; height: 21px; background: currentColor;
+      }
+      dialog strong { flex: 1; margin: 0 12px; font-weight: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      dialog output { min-width: 7ch; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
+      dialog section {
+        display: flex; overflow: hidden; overscroll-behavior: contain; container-type: size; touch-action: pinch-zoom;
+      }
+      dialog section > * { margin: auto; }
+      dialog section canvas { width: min(100cqw, 100cqh * var(--ratio)); flex: none; height: auto; transform-origin: top left; }
+      dialog section.zoom { overflow: auto; touch-action: auto; }
+      dialog section.zoom canvas { width: min(200cqw, 200cqh * var(--ratio)); }
+      @media (prefers-reduced-motion: no-preference) {
+        dialog p:empty {
+          width: 9px; height: 9px; color: #2bfffe; background: #0073ef;
+          animation: loading 600ms step-end infinite;
+        }
+        @keyframes loading {
+          0% { box-shadow: -18px -6px, 18px 0 #0073ef; }
+          33% { translate: 0 -6px; background: currentColor; box-shadow: -18px 6px #0073ef, 18px 6px #0073ef; }
+          66% { translate: 0 0; background: #0073ef; box-shadow: -18px 0 #0073ef, 18px -6px; }
+        }
+      }
+      @media (max-width: 540px) {
+        dialog header { padding: 0 4px; }
+        dialog button span { display: none; }
+        dialog strong { margin: 0 4px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main role="status" aria-live="polite"></main>
+    <div id="standby" hidden>
+      <svg class="channel" viewBox="0 0 23 9" aria-hidden="true">
+        <path d="M0 9V2H1V1H2V0H5V1H6V2H7V9H5V6H2V9ZM2 4H5V2H2Z" fill-rule="evenodd"/>
+        <path d="M8 0H10V5H11V7H12V5H13V0H15V6H14V8H13V9H10V8H9V6H8Z M18 2H19V1H20V0H22V7H23V9H17V7H20V3H18Z"/>
+      </svg>
+      <button id="mute" type="button" aria-label="Включить звук меню" data-muted="true">
+        <svg viewBox="0 0 21 16" aria-hidden="true">
+          <path d="M0 5H4V4H5V3H6V2H7V1H8V0H10V16H8V15H7V14H6V13H5V12H4V11H0Z"/>
+          <path class="cross" d="M13 4H15V5H16V6H18V5H19V4H21V6H20V7H19V9H20V10H21V12H19V11H18V10H16V11H15V12H13V10H14V9H15V7H14V6H13Z"/>
+          <path class="waves" d="M12 4H14V5H15V6H16V10H15V11H14V12H12V10H13V9H14V7H13V6H12Z M16 1H18V2H19V3H20V5H21V11H20V13H19V14H18V15H16V13H17V12H18V10H19V6H18V4H17V3H16Z"/>
+        </svg>
+      </button>
+      <div class="signal" aria-hidden="true">
+        <img src="./src/standby-tv.svg" alt="">
+        <img src="./src/standby-text.svg" alt="">
+      </div>
+    </div>
+    <canvas hidden width="1280" height="720" role="application" aria-label="Classic Mini"></canvas>
+    <button hidden id="reset" type="button">
+      <canvas width="560" height="120" aria-hidden="true"></canvas>
+      <span class="caption">
+        <svg viewBox="0 0 17 16" aria-hidden="true">
+          <path d="M0 6h1V5h1V4h1V3h1V2h1V1h1V0h3v1H8v1H7v1H6v1H5v1H4v1h9V0h4v10H4v1h1v1h1v1h1v1h1v1h1v1H6v-1H5v-1H4v-1H3v-1H2v-1H1v-1H0Z"/>
+        </svg>
+        <span class="label"></span>
+      </span>
+    </button>
+    <button hidden id="disk" type="button" aria-label="Перевернуть дискету">
+      <canvas width="156" height="120" aria-hidden="true"></canvas>
+    </button>
+    <dialog aria-labelledby="manual-title">
+      <header>
+        <button type="button" id="back"><b>B</b><span></span></button>
+        <strong id="manual-title"></strong>
+        <button type="button" id="prev"></button>
+        <output></output>
+        <button type="button" id="next"></button>
+        <button type="button" id="zoom"></button>
+      </header>
+      <section><p role="status"></p></section>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
