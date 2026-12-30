@@ -388,13 +388,58 @@ class InputTests(unittest.TestCase):
         with patch.object(mini, "attached", return_value=("1-1.1", "5")), \
                 patch.object(mini, "CORE") as core:
             core.read_text.return_value = "MENU"
-            mini.forward_inputs(bridge, debug=False)
+            power = mini.Power()
+            mini.forward_inputs(bridge, debug=False, power=power)
+            self.assertEqual(power.ready_usb, ("1-1.1", "5"))
         opened.assert_called_once()
         self.assertEqual(self.reports(10), [])
         self.assertEqual(stop.call_count, 4)
         self.assertEqual([c.args[0] for c in notify.call_args_list], ["key 1 705 1", "key 1 705 0"])
         self.assertEqual([c.args[0] for c in publish.call_args_list], ["nes"])
         self.assertEqual(mini.os.close.call_count, 2)
+
+    @patch.object(mini.time, "sleep")
+    @patch.object(mini, "attached")
+    @patch.object(mini, "exit_game")
+    def test_physical_detach_only_after_ready_and_never_twice(self, exit_game, attached, sleep):
+        mini.CORE.read_text.return_value = "NES"
+        usb = ("1-1.1", "5")
+        stopping = Mock()
+        power = mini.Power(stopping)
+        power.check_detach()
+        attached.assert_not_called()
+        power.ready_usb = attached.return_value = usb
+        power.check_detach()  # manual stop or network failure
+        stopping.assert_not_called()
+        exit_game.assert_not_called()
+        attached.side_effect = [usb, usb, ("1-1.1", "6")]
+        power.check_detach()
+        power.check_detach()
+        stopping.assert_called_once()
+        exit_game.assert_called_once()
+
+    @patch.object(mini, "publish")
+    @patch.object(mini, "exit_game")
+    def test_unplug_while_paused_exits_before_off_even_on_watcher_signal(self, exit_game, publish):
+        mini.CORE.read_text.return_value = "NES"
+        mini.valid_paused.return_value = True
+        events = []
+        publish.side_effect = events.append
+        exit_game.side_effect = lambda: events.append("exit")
+
+        def interrupted(bridge, debug, power):
+            power.ready_usb = ("1-1.1", "5")
+            power.notify = lambda: mini.publish("stopping")
+            raise KeyboardInterrupt
+
+        with patch.object(mini, "attached", return_value=None), \
+                patch.object(mini, "forward_inputs", interrupted), \
+                patch.object(mini, "stop_child"), patch.object(mini, "STATE"), \
+                patch.object(mini.signal, "signal"), patch.object(mini.multiprocessing, "get_context") as ctx:
+            ctx.return_value.Pipe.return_value = (Mock(), Mock())
+            with self.assertRaises(KeyboardInterrupt):
+                mini.run_session()
+        self.assertEqual(events, ["connecting", "stopping", "exit", "off"])
 
     @patch.object(mini, "stop_process")
     def test_silent_channel_retries_only_before_first_header(self, stop):
@@ -486,11 +531,14 @@ class InputTests(unittest.TestCase):
             core.read_text.return_value = name + "\n"
             request.reset_mock()
             notify = Mock()
-            channel = mini.Channel("power", lambda: mini.Power(notify))
+            power = mini.Power(notify)
+            power.ready_usb = ("1-1.1", "5")
+            channel = mini.Channel("power", lambda: power)
             channel.feed(READY + event(116, 2) + event(102, 1))
             request.assert_not_called()
             notify.assert_not_called()
             channel.feed(event(116, 0) + event(116, 1))
+            power.check_detach()
             notify.assert_called_once_with()
             if name in ("MENU", "SNES"):
                 request.assert_not_called()

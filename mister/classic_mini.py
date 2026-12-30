@@ -349,6 +349,7 @@ def exit_game():
 
 class Power:
     def __init__(self, notify=lambda: None):
+        self.ready_usb = None
         self.triggered_at = None
         self.notify = notify
 
@@ -357,11 +358,16 @@ class Power:
         return self.triggered_at is not None
 
     def forward(self, kind, code, value):
-        if self.triggered or (kind, code) != (EV_KEY, KEY_POWER) or value not in (0, 1):
+        if (kind, code) != (EV_KEY, KEY_POWER) or value not in (0, 1):
             return
-        # The switch was ON at USB startup. Never replay an OFF against a later game.
+        self.shutdown(f"Power switch event {value}")
+
+    def shutdown(self, reason):
+        # A normal Power event is also followed by USB removal.
+        if self.triggered:
+            return
         self.triggered_at = time.monotonic()
-        stamp(f"Power switch event {value}")
+        stamp(reason)
         self.notify()
         try:
             # A paused NES is still running and needs the same exit as a
@@ -374,6 +380,18 @@ class Power:
 
     def close(self):
         pass
+
+    def check_detach(self):
+        if not self.ready_usb or self.triggered:
+            return
+        # A failed bulk read can precede sysfs removal. A service restart
+        # with the same USB device still present must leave the game alone.
+        for attempt in range(7):
+            if attempt:
+                time.sleep(0.05)
+            if attached() != self.ready_usb:
+                self.shutdown("Classic Mini USB detached")
+                return
 
     def wait_for_detach(self, usb):
         # Hakchi closes SSH well before the physical USB disconnect. Don't
@@ -608,13 +626,13 @@ def input_target(model):
     return "game" if core else None
 
 
-def forward_inputs(bridge, debug):
+def forward_inputs(bridge, debug, power):
     def stopping():
         route(None)
         publish("stopping")
 
     reset = Channel("sunxi-keyboard", Reset)
-    power = Power(stopping)
+    power.notify = stopping
     usb = attached()
     switch = Channel("gpio-keys", lambda: power)
     active = model = None
@@ -682,6 +700,8 @@ def forward_inputs(bridge, debug):
                 state = model if ready else "connecting"
                 route(input_target(state))
                 if state != active and (ready or active is not None):
+                    if state in ("nes", "famicom"):
+                        power.ready_usb = usb
                     publish(state)
                     active = state
                 recheck = not ready
@@ -718,6 +738,7 @@ def run_session(debug=False):
     ctx = multiprocessing.get_context("fork")
     rx, tx = ctx.Pipe(duplex=False)
     bridge = ctx.Process(target=usb_network, args=(tx, os.getpid()))
+    power = Power()
     try:
         publish("connecting")
         bridge.start()
@@ -726,16 +747,21 @@ def run_session(debug=False):
         if not rx.poll(5) or not rx.recv():
             sys.exit("USB network did not start")
         stamp("USB network ready")
-        while forward_inputs(bridge, debug):
+        while forward_inputs(bridge, debug, power):
             # A Power event without a USB detach must not latch the session off.
             publish("connecting")
+            power = Power()
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         tx.close()
         rx.close()
-        if bridge.pid is not None:
-            stop_child(bridge)
-        publish("off")
+        try:
+            if bridge.pid is not None:
+                stop_child(bridge)
+            # The watcher can interrupt select before libusb reports removal.
+            power.check_detach()
+        finally:
+            publish("off")
 
 
 def stop_child(child):

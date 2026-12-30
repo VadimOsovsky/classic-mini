@@ -1,4 +1,5 @@
 import type { Fonts } from './fonts.ts'
+import type { WallpaperArt } from './wallpaper.ts'
 
 export type Model = 'nes' | 'famicom'
 export type Language = 'ja' | 'en' | 'fr' | 'de' | 'it' | 'es' | 'nl' | 'pt' | 'ru'
@@ -24,6 +25,7 @@ export interface Game {
 
 export interface Art {
   model: Model
+  wallpaper?: WallpaperArt
   readonly language: Language
   setLanguage(language: Language): void
   fonts: Fonts

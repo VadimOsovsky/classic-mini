@@ -8,6 +8,7 @@ import { blackOutMs } from './motion.ts'
 import { Panel, type DisplayMode } from './panel.ts'
 import { sound } from './audio.ts'
 import { menuLayout } from './layout.ts'
+import { idleDelay, Pictures, Wallpaper } from './wallpaper.ts'
 
 type History = Record<string, { playCount: number, recent: number }>
 export type MenuCommand = { type: 'manual' } | { type: 'region', region: Region } | { type: 'slots', verifyHold?: boolean } |
@@ -31,6 +32,11 @@ export class Menu {
   private options: Panel['options'] = { display: 'rgb', toggles: [true, false, false] }
   private frame?: number
   private lastIdleFrame?: string
+  private idleSince = 0
+  private wallpaper?: Wallpaper
+  private pictures = new Pictures()
+  private touching = false
+  private previewWallpaper = false
   private hints: ReturnType<typeof drawHome> = []
   private saveTimer?: number
   private storageKey: string
@@ -221,6 +227,8 @@ export class Menu {
 
   // Close any open panel even if an existing session has no known game ID.
   focusGame(code?: string) {
+    this.wallpaper = undefined
+    this.idleSince = performance.now()
     const { games, sort, offset } = this.nav
     if (!games.some(game => game.code === code)) code = this.code
     this.panel = this.leavingPanel = undefined
@@ -233,9 +241,11 @@ export class Menu {
 
   visible(on: boolean) {
     if (on && this.frame === undefined) {
+      this.idleSince = performance.now()
       this.lastIdleFrame = undefined
       this.render(performance.now())
     } else if (!on && this.frame !== undefined) {
+      this.wallpaper = undefined
       cancelAnimationFrame(this.frame)
       this.frame = undefined
       this.release()
@@ -283,7 +293,8 @@ export class Menu {
     const { ctx, art, nav } = this
     const panel = this.panel ?? this.leavingPanel
     if (!panel || panel.transitioning(ms)) {
-      this.hints = drawHome(ctx, art, nav, ms, undefined, this.erasure ? undefined : this.point, nav.slots, scale)
+      this.hints = drawHome(ctx, art, nav, ms, undefined, this.erasure ? undefined : this.point, nav.slots, scale,
+        this.wallpaper)
       this.erasure?.(ctx, art, ms)
     }
     panel?.draw(ctx, ms, nav.layout.extra)
@@ -293,7 +304,7 @@ export class Menu {
   // settled, redraw only when the authored pointer sprite actually changes.
   private idleFrame(ms: number) {
     const { nav, panel } = this
-    if (this.launch || this.leavingPanel) return
+    if (this.launch || this.leavingPanel || this.wallpaper) return
     if (panel) return panel.idleFrame(ms)
     if (this.point || ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt) + 300 ||
         ms < nav.sortAt + 2000) return
@@ -307,14 +318,34 @@ export class Menu {
     return this.art.animation('cursor_thumbnails', ms)
   }
 
+  previewSaver() { this.previewWallpaper = true }
+
+  private updateWallpaper(ms: number) {
+    if (this.wallpaper) {
+      if (this.wallpaper.finished(ms)) {
+        this.wallpaper = undefined
+        this.idleSince = ms
+      }
+      return
+    }
+    if (this.panel || this.leavingPanel || this.nav.focus === 'slots' || this.launch ||
+        this.editPending || this.saving || this.touching || this.nav.hasInput) {
+      this.idleSince = ms
+    } else if (this.art.wallpaper && (this.previewWallpaper || ms - this.idleSince >= idleDelay)) {
+      this.previewWallpaper = false
+      this.wallpaper = new Wallpaper(ms, this.pictures)
+    }
+  }
+
   private render = (ms: number) => {
     const { ctx, art, nav } = this
     if (this.leavingPanel?.closed(ms)) {
       this.leavingPanel = undefined
       this.lastIdleFrame = undefined
     }
+    this.updateWallpaper(ms)
     if (this.panel) this.panelEffect(this.panel.tick(ms))
-    else if (!this.editPending) this.action(nav.tick(ms), ms)
+    else if (!this.editPending && !this.wallpaper) this.action(nav.tick(ms), ms)
     const idle = this.idleFrame(ms)
     if (idle === undefined || idle !== this.lastIdleFrame) {
       this.lastIdleFrame = idle
@@ -417,9 +448,14 @@ export class Menu {
   }
 
   input(button: string, down: boolean, player = 1) {
+    const now = performance.now()
+    this.idleSince = now
+    if (this.wallpaper) {
+      if (down) this.wallpaper.wake(now)
+      return
+    }
     if (this.editPending && down) return
     if (this.saving && down && this.nav.focus === 'slots' && !['B', '↑', '←', '→'].includes(button)) return
-    const now = performance.now()
     if (this.panel) {
       this.lastIdleFrame = undefined
       this.panelEffect(this.panel.input(button, down, now))
@@ -448,6 +484,12 @@ export class Menu {
   // Capture an overwrite from pointerdown. Its pointerup must never become
   // a second tap (possibly a resume if the server already confirmed it).
   beginTouch(x: number, y: number) {
+    this.touching = true
+    this.idleSince = performance.now()
+    if (this.wallpaper) {
+      this.wallpaper.wake(this.idleSince)
+      return true
+    }
     if (this.editPending) return true
     if (this.panel?.beginTouch(x, y, this.nav.layout.extra)) {
       this.input('A', true, 4)
@@ -463,6 +505,11 @@ export class Menu {
     this.action(nav.selectSlot(target, now), now)
     this.input('A', true, 4)
     return true
+  }
+
+  endTouch() {
+    this.touching = false
+    this.idleSince = performance.now()
   }
 
   tap(x: number, y: number) {
@@ -515,6 +562,7 @@ export class Menu {
   }
 
   release() {
+    this.endTouch()
     this.lastIdleFrame = undefined
     this.nav.release()
     this.panel?.release()

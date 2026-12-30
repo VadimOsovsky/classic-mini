@@ -3,6 +3,7 @@
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const output = join(root, 'web/public/mini')
@@ -34,6 +35,48 @@ for (const name of readdirSync(join(pdf, 'wasm'))) copy(join(pdf, 'wasm', name),
 
 copy(join(shared, 'sprites/dot_num.png'), join(output, 'dot_num.png'))
 copy(join(root, 'assets/famicom/usr/share/clover-mcp/splash/shutdown.png'), join(output, 'shutdown.png'))
+
+// Pack the tiny images into one optional request, independent of menu startup.
+// The wallpaper animates every opaque pixel separately, including the mask.
+async function wallpaper(base, catalogue) {
+  // Both factory images have identical scripts and sprites, even wallpaper-hvc.
+  const resource = name => join(shared, 'sprites', name + '.png')
+  const palette = ['']
+  async function rows(path) {
+    const image = await loadImage(path)
+    const { width, height } = image
+    const ctx = createCanvas(width, height).getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    const { data } = ctx.getImageData(0, 0, width, height)
+    return Array.from({ length: height }, (_, y) => {
+      let row = ''
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4
+        const color = data[i + 3] ? '#' + Buffer.from(data.subarray(i, i + 3)).toString('hex') : ''
+        const index = palette.indexOf(color)
+        row += String.fromCharCode(32 + (index < 0 ? palette.push(color) - 1 : index))
+      }
+      return row
+    })
+  }
+  const strip = await rows(resource('wallpaper-hvc'))
+  const groups = { default: [...'ABAB'].map((direction, i) => ({
+    direction, rows: strip.map(row => row.slice(i * 16, i * 16 + 16)),
+  })) }
+  for (const { code } of catalogue) {
+    const dir = join(base, 'var/squashfs', games, code, 'pixelart')
+    if (!existsSync(dir)) continue
+    const files = readdirSync(dir).filter(name => /^\d+(?:\.[ABLR1-46-9]+)?\.png$/i.test(name)).sort()
+    for (const file of files) {
+      const direction = file.slice(0, -4).split('.')[1]?.toUpperCase() ?? ''
+      groups[code] ??= []
+      groups[code].push({ direction, rows: await rows(join(dir, file)) })
+    }
+  }
+  const mask = await rows(resource('wallpaper-transit'))
+  const characters = 'data:image/png;base64,' + readFileSync(resource('characters_sbm')).toString('base64')
+  return { characters, palette, groups, mask }
+}
 
 for (const model of ['famicom', 'nes']) {
   const base = join(root, 'assets', model)
@@ -70,6 +113,7 @@ for (const model of ['famicom', 'nes']) {
       }
     })
   if (!catalogue.length) throw Error('No games for ' + model)
+  writeFileSync(join(dest, 'wallpaper.json'), JSON.stringify(await wallpaper(base, catalogue)))
   writeFileSync(join(dest, 'menu.json'), JSON.stringify({
     catalogue, sprites, animations,
     labels: model === 'famicom' ? { ja: japanese, en: translations.en, ru: translations.ru } : translations,

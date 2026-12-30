@@ -131,13 +131,13 @@ function backupWarning(ctx: CanvasRenderingContext2D, art: Art, game: Game, x: n
 }
 
 export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navigation,
-                             ms: number, resumeProgress = 0, pointFocused = false, saved?: Slots) {
+                             ms: number, resumeProgress = 0, pointFocused = false, saved?: Slots, slide = 0) {
   const { games, index } = nav
   if (saved && !nav.panel.preview) games[index].saveMask = slotMask(saved)
   const landed = nav.panel.landedSlot(ms)
-  const titleY = nav.layout.titleY - 52 * resumeProgress
+  const titleY = nav.layout.titleY - 52 * resumeProgress - slide
   const { stride, cardLift } = nav.layout
-  const cardY = nav.layout.cardY - cardLift * resumeProgress
+  const cardY = nav.layout.cardY - cardLift * resumeProgress - slide
   art.sprite(ctx, 'caption_title.png', cx - 513, titleY - 33, 1026, 66)
   art.fonts.draw(ctx, 'title', games[index].name, cx, titleY - 2, {
     color: art.model === 'famicom' ? '#000' : '#fff',
@@ -156,7 +156,7 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
   }
   if (showCursor) {
     const frame = nav.cursorFrame(ms)
-    cardCursor(ctx, art, nav.layout, frame.x, frame.y, frame.width, frame.height)
+    cardCursor(ctx, art, nav.layout, frame.x, frame.y - slide, frame.width, frame.height)
   }
   if (nav.focus === 'slots' && (nav.panel.mode === 'list' || landed !== undefined) && games[index].saveCount > 0) {
     backupWarning(ctx, art, games[index], cx + nav.offset * stride, cardY)
@@ -166,6 +166,7 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
   // An odd-width strip starts on a half-pixel. Clover filters the texture
   // images here but uses nearest-neighbour sampling for its animated arrow.
   ctx.save()
+  if (slide) ctx.translate(0, slide)
   ctx.imageSmoothingEnabled = true
   for (const { image, x, y } of strip) {
     if (x + image.naturalWidth > 0 && x < 1280) ctx.drawImage(image, x, y)

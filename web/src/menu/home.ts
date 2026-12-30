@@ -2,6 +2,7 @@ import type { Art, Model } from './types.ts'
 import { topX, type Navigation } from './navigation.ts'
 import { drawCarousel, drawCursor } from './carousel.ts'
 import { drawPoint, drawSlots, type Slots, type SuspendPoint } from './suspend.ts'
+import type { Wallpaper } from './wallpaper.ts'
 
 export { topX }
 export { arrowHit, floatingHit, pointHit, slotHit, type SavedPoint, type Slots, type SuspendPoint } from './suspend.ts'
@@ -105,10 +106,10 @@ function highlightButton(ctx: Context, art: Art, x: number, y: number, frame = {
   drawCursor(ctx, art, frame.x, frame.y, frame.width, frame.height)
 }
 
-function toolbar(ctx: Context, art: Art, nav: Navigation, ms: number) {
-  const active = nav.focus === 'top'
-  const y = nav.headerY(ms)
-  const barY = -24 + nav.layout.headerInset + 5 * nav.header(ms)
+function toolbar(ctx: Context, art: Art, nav: Navigation, ms: number, idle = false) {
+  const active = !idle && nav.focus === 'top'
+  const y = nav.headerY(ms) - (idle ? 5 * nav.header(ms) : 0)
+  const barY = -24 + nav.layout.headerInset + (idle ? 0 : 5 * nav.header(ms))
   art.sprite(ctx, 'menubar_U', -8, barY, 1296, 120)
   const width = nav.topCount * 96
   art.sprite(ctx, 'menubar_U_2', 640 - width / 2, barY, width, 120)
@@ -117,7 +118,7 @@ function toolbar(ctx: Context, art: Art, nav: Navigation, ms: number) {
   if (active) highlightButton(ctx, art, x, y, nav.cursorFrame(ms))
   for (const [i, [name, key, english]] of buttons.entries()) {
     const bx = topX(i, buttons.length)
-    const motion = nav.button(i, ms)
+    const motion = idle ? { scale: 1, caption: 0 } : nav.button(i, ms)
     // Only the icon scales; the 96 × 70 highlight and cursor target don't.
     const size = 72 * motion.scale
     art.sprite(ctx, name, bx - size / 2, y - size / 2, size, size)
@@ -168,16 +169,26 @@ function sortNotice(ctx: Context, art: Art, text: string, alpha: number, centerY
 }
 
 export function drawHome(ctx: Context, art: Art, nav: Navigation, ms: number, _cursorX?: number,
-                         anyPoint?: SuspendPoint, saved: Slots | undefined = nav.slots, launchScale = 1) {
+                         anyPoint?: SuspendPoint, saved: Slots | undefined = nav.slots, launchScale = 1,
+                         wallpaper?: Wallpaper) {
   const point = anyPoint?.code === nav.games[nav.index].code ? anyPoint : undefined
   const resume = nav.slide(ms)
   const { height, footerY, centerY, hintsY } = nav.layout
   ctx.fillStyle = art.model === 'famicom' ? '#ebe2d5' : '#00153d'
   ctx.fillRect(0, 0, 1280, height)
+  const shift = wallpaper && art.wallpaper ? wallpaper.draw(ctx, art.wallpaper, nav.layout, ms) : 0
+  if (shift >= 600) {
+    toolbar(ctx, art, nav, ms, true)
+    art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
+    return []
+  }
   const hasCards = !!point || !!nav.panel.preview || !!saved?.some(Boolean)
-  drawCarousel(ctx, art, nav, ms, nav.lift(ms), nav.focus === 'slots' && hasCards, saved)
-  toolbar(ctx, art, nav, ms)
-  art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
+  drawCarousel(ctx, art, nav, ms, nav.lift(ms), nav.focus === 'slots' && hasCards, saved, shift)
+  toolbar(ctx, art, nav, ms, !!wallpaper)
+  if (shift) {
+    ctx.save()
+    ctx.translate(0, shift)
+  } else art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
   const hints = nav.focus === 'top'
     ? help(ctx, art, top, 'sys_menubarU_hud_', hintsY, 'light', !!anyPoint)
     : help(ctx, art, games, 'sys_gametitlelist_hud_', hintsY, 'light', !!anyPoint)
@@ -190,6 +201,10 @@ export function drawHome(ctx: Context, art: Art, nav: Navigation, ms: number, _c
   }
   const slotHints = resume > 0 ? drawSlots(ctx, art, nav, ms, resume, point, saved, help, box, launchScale) : []
   if (anyPoint) drawPoint(ctx, art, anyPoint, ms, nav, resume)
+  if (shift) {
+    ctx.restore()
+    art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
+  }
   return nav.focus === 'slots' ? slotHints : hints
 }
 

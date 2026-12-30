@@ -25,6 +25,8 @@ const hooks = registerHooks({
       return { shortCircuit: true, format: 'module', source: `
         export async function preload(model) {
           const art = { model, setLanguage(language) { this.language = language },
+            wallpaper: { characters: {}, groups: { default: [{ rows: ['!'], direction: 'A' }] },
+              palette: ['', '#fff'], mask: Array(126).fill(' '.repeat(21)) },
             previews: { pixel: { naturalWidth: 256, naturalHeight: 240 }, analog: { naturalWidth: 512, naturalHeight: 224 } },
             text: key => key, sprite(ctx, name) { ctx.canvas.sprites.push(name) }, animation(name) { return name },
             fonts: { measure: () => 10, wrap: (_, text) => [text], lineHeight: () => 28, draw() {} },
@@ -1605,6 +1607,51 @@ test('preview never creates a WebSocket, including on launch or reconnect', asyn
   window.dispatchEvent(new Event('online'))
   window.dispatchEvent(new Event('pagehide'))
   assert.equal(sockets.length, count)
+})
+
+test('idle menu consumes the entire wake gesture and never sends an automatic launch', async t => {
+  storage.clear()
+  let now = 100
+  t.mock.method(performance, 'now', () => now)
+  const { window, canvas, tick, label, standby } = await open('idle-wallpaper')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  const initial = canvas.name
+  let home = canvas.sprites.includes('caption_title.png')
+  function advance(ms: number) {
+    canvas.sprites.length = 0
+    tick(now += ms)
+    if (canvas.sprites.length) home = canvas.sprites.includes('caption_title.png')
+    return home
+  }
+  ws.receive('key 1 305 1')
+  advance(61_000)
+  ws.receive('key 1 305 0')
+  assert.ok(advance(59_999))
+  advance(1)
+  assert.equal(advance(800), false)
+  assert.ok(canvas.sprites.includes('menubar_U'))
+  assert.equal(advance(6_000), false)
+  pointer(canvas, 'pointerdown', 256, 360)
+  assert.ok(advance(801))
+  pointer(canvas, 'pointerup', 256, 360)
+  assert.equal(canvas.name, initial)
+  advance(60_000)
+  assert.equal(advance(801), false)
+  press(ws, PAD_A)
+  assert.ok(advance(801))
+  assert.deepEqual(ws.sent, [])
+  press(ws, 705)
+  assert.notEqual(canvas.name, initial)
+  advance(60_000)
+  assert.equal(advance(801), false)
+  ws.receive('off')
+  assert.equal(canvas.hidden, true)
+  assert.equal(standby.hidden, false)
+  assert.equal(label.textContent, 'консоль выключена')
 })
 
 test('shutdown displays the system image until USB detaches and blocks launches', async t => {

@@ -78,6 +78,7 @@ export class Navigation {
   private buttons = new Map<number, Fade & { caption: number, visible: boolean }>()
   private cards = new Map<number, Fade>()
   private pressed = new Set<string>()
+  get hasInput() { return this.pressed.size > 0 }
   private directions = new Map<string, string>()
   private repeatAt = Infinity
   private repeats = 0

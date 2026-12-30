@@ -561,6 +561,7 @@ async function show(screen: Screen) {
     const { art, games } = await preload(screen)
     if (label.dataset.state !== screen || menu) return
     menu = new Menu(canvas, art, games, request)
+    if (development && preview && params.get('saver') === '1') menu.previewSaver()
     menu.setRegion(region)
     menu.setMasks(masks)
     label.hidden = true
@@ -770,6 +771,7 @@ canvas.addEventListener('pointerdown', e => {
 })
 // Don't combine coordinates from two layouts into a swipe or game launch.
 function cancelGesture() {
+  if (gesture) menu?.endTouch()
   if (gesture?.held) menu?.input('A', false, 4)
   gesture = undefined
 }
@@ -794,6 +796,7 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerup', e => {
   if (!gesture || gesture.id !== e.pointerId || (mode !== 'menu' && mode !== 'playing')) return
   if (gesture.held) return cancelGesture()
+  menu?.endTouch()
   const { x, y } = coords(e)
   const dx = x - gesture.x, dy = y - gesture.y
   const target = gesture.target

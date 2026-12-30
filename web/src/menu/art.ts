@@ -188,6 +188,12 @@ async function assets(model: Model) {
       return frames[0][1]
     },
   }
+  // An older MiSTer may still have the original menu assets only.
+  void fetch(path + 'wallpaper.json').then(async response => {
+    if (!response.ok) return
+    const data = await response.json()
+    art.wallpaper = { ...data, characters: await decode(data.characters) }
+  }).catch(() => { /* Keep navigation available without the optional scene. */ })
   return { art, games: data.catalogue }
 }
 
