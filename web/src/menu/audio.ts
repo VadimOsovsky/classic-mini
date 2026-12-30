@@ -72,6 +72,7 @@ async function loadSound(context: AudioContext, name: string) {
   try {
     const response = await fetch(assetRoot + 'sounds/' + name + '.wav', {
       signal: AbortSignal.timeout?.(30000),
+      priority: name === 'boot' ? 'auto' : 'low',
     })
     if (!response.ok) throw Error('Audio HTTP ' + response.status)
     const buffer = await context.decodeAudioData(await response.arrayBuffer())

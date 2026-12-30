@@ -103,6 +103,44 @@ class IndependentCatalogue(unittest.IsolatedAsyncioTestCase):
     def raw(self):
         return json.dumps(dict(version=2, games=[self.game])).encode()
 
+    async def test_cover_pack_is_complete_and_bound_to_the_usb_catalogue(self):
+        from email.parser import BytesParser
+        layout = self.lib / 'web/mini/nes/layout.json'
+        layout.parent.mkdir(parents=True)
+        layout.write_text('{}')
+        server = mini_assets.Assets(lambda: 'nes', self.lib)
+        url = mini_assets.PREFIX + 'nes/'
+        images = {key: b'PNG\r\n' + key.encode() for key in db.decode(self.raw()).covers}
+
+        async def pack_url():
+            status, _, data = await server.request(url + 'menu.json', {})
+            self.assertEqual(status, 200)
+            return url + 'covers/' + json.loads(data)['coverPack']
+
+        with patch.object(mini_usb, 'session', return_value=('1', 2)) as session, \
+                patch.object(mini_usb, 'transfer', return_value=self.raw()) as usb, \
+                patch.object(mini_assets, 'library_covers', return_value=images) as read:
+            target = await pack_url()
+            status, headers, body = await server.request(target, {})
+            self.assertEqual(status, 200)
+            self.assertIn('no-store', dict(headers)['Cache-Control'])
+            mime = dict(headers)['Content-Type']
+            message = BytesParser().parsebytes(f'Content-Type: {mime}\r\n\r\n'.encode() + body)
+            files = {part.get_param('name', header='Content-Disposition'): part.get_payload(decode=True)
+                     for part in message.get_payload()}
+            self.assertEqual(files, {path.removeprefix('nes/'): data for path, data in images.items()})
+            self.assertEqual(target, await pack_url())
+            self.assertEqual((await server.request(url + 'covers/' + self.code + '.png', {}))[0], 200)
+            self.game['cover'] = 'updated.png'
+            usb.return_value = self.raw()
+            updated = await pack_url()
+            self.assertNotEqual(updated, target)
+            self.assertEqual((await server.request(target, {}))[0], 404)
+            session.return_value = ('3', 4)
+            self.assertEqual((await server.request(updated, {}))[0], 404)
+            self.assertNotEqual(updated, await pack_url())
+            read.assert_called_once()
+
     async def test_no_local_catalogue_or_manifests(self):
         import io
         import tarfile

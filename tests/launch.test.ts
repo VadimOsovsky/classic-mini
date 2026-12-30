@@ -23,7 +23,10 @@ const hooks = registerHooks({
     }
     if (url.endsWith('/web/src/menu/art.ts')) {
       return { shortCircuit: true, format: 'module', source: `
+        export function warmup() {}
+        export const attempts = []
         export async function preload(model) {
+          if (attempts.length) await attempts.shift()
           const art = { model, setLanguage(language) { this.language = language },
             wallpaper: { characters: {}, groups: { default: [{ rows: ['!'], direction: 'A' }] },
               palette: ['', '#fff'], mask: Array(126).fill(' '.repeat(21)) },
@@ -1741,6 +1744,98 @@ test('shutdown displays the system image until USB detaches and blocks launches'
   assert.equal(canvas.hidden, false)
   assert.equal(label.hidden, true)
   assert.equal(fades.length, 2)
+})
+
+test('joining gameplay keeps the canvas and Reset hidden until the entire menu is ready', async t => {
+  const { window, canvas, label, reset } = await open('menu-join-wait')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const { attempts } = await import('../web/src/menu/art.ts')
+  const loading = Promise.withResolvers<void>()
+  attempts.push(loading.promise)
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('playing CLV-P-NABVE')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(canvas.hidden && reset.hidden && !label.hidden && label.textContent)
+  assert.equal(canvas.sprites.length, 0)
+  loading.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(!canvas.hidden && !reset.hidden && label.hidden)
+  assert.ok(canvas.sprites.includes('caption_title.png'))
+  ws.receive('menu')
+  assert.ok(!canvas.hidden && reset.hidden && label.hidden)
+})
+
+test('a failed catalogue retries without waiting for another mode packet', async t => {
+  storage.clear()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(console, 'error', () => {})
+  const { window, canvas, label, blackout } = await open('menu-retry')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const { attempts } = await import('../web/src/menu/art.ts')
+  const failed = Promise.withResolvers<void>()
+  attempts.push(failed.promise)
+  const ws = sockets.at(-1)!
+  ws.receive('off')
+  ws.receive('nes')
+  ws.receive('region eu')
+  ws.receive('menu')
+  assert.ok(canvas.hidden && !label.hidden && label.textContent)
+  failed.reject(Error('503'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(label.textContent, /Повторяем/)
+  ws.receive('nes')
+  ws.receive('key 1 705 1')
+  ws.receive('key 1 705 0')
+  t.mock.timers.tick(1500)
+  await Promise.resolve()
+  assert.ok(!canvas.hidden && label.hidden)
+  assert.equal(blackout.style.opacity, '')
+  assert.ok(ws.queries.length)
+  const first = canvas.name
+  press(ws, 705)
+  assert.notEqual(canvas.name, first)
+})
+
+test('model heartbeats without a mode trigger a fresh handshake', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { window, canvas, label } = await open('menu-handshake')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  await Promise.resolve()
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(2000)
+    ws.receive('nes')
+    assert.ok(!label.hidden && label.textContent)
+  }
+  t.mock.timers.tick(500)
+  assert.equal(ws.readyState, 3)
+  t.mock.timers.tick(1500)
+  const fresh = sockets.at(-1)!
+  assert.notEqual(fresh, ws)
+  fresh.receive('nes')
+  fresh.receive('menu')
+  await Promise.resolve()
+  assert.ok(label.hidden && !canvas.hidden)
+})
+
+test('a stale load cannot replace a newer session of the same model', async t => {
+  const { window, canvas, label } = await open('menu-race')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const { attempts } = await import('../web/src/menu/art.ts')
+  const stale = Promise.withResolvers<void>()
+  attempts.push(stale.promise)
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('off')
+  ws.receive('famicom')
+  await Promise.resolve()
+  assert.ok(canvas.hidden && !label.hidden && label.textContent)
+  ws.receive('menu')
+  stale.reject(Error('Disconnected'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(label.hidden && !canvas.hidden)
 })
 
 test('silent startup fades immediately and only repeats on a power cycle or model change', async t => {

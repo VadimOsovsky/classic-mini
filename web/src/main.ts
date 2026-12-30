@@ -4,7 +4,7 @@ import type { Region } from './menu/language.ts'
 import { openManual } from './menu/manual.ts'
 import { blackOutMs, fadeFromBlack, motionEnabled } from './menu/motion.ts'
 import { music, onSoundChange, prepareAudio, sound, unlock } from './menu/audio.ts'
-import { preload } from './menu/art.ts'
+import { preload, warmup } from './menu/art.ts'
 import { assetRoot, socketUrl } from './connection.ts'
 import { parsePoint, parseSlots, type SuspendPoint } from './menu/suspend.ts'
 import { slotMask } from './menu/slots.ts'
@@ -27,6 +27,8 @@ const disk = document.querySelector<HTMLButtonElement>('#disk')!
 let diskState: { pid: string, side: 'A' | 'B' } | undefined
 let diskTimer: number | undefined
 let menu: Menu | undefined
+let loadAttempt = 0
+let loadRetry: number | undefined
 let manual: ReturnType<typeof openManual> | undefined
 const params = new URLSearchParams(location.search)
 const development = import.meta.env.DEV
@@ -90,14 +92,14 @@ function changeScene(next: Mode) {
 }
 
 function finishReveal() {
-  if (!reveal) return
   blackout.style.opacity = ''
-  reveal.cancel()
+  reveal?.cancel()
   reveal = undefined
 }
 
 function clearError() {
   window.clearTimeout(errorTimeout)
+  errorTimeout = undefined
   label.removeAttribute('style')
   if (menu) label.hidden = true
 }
@@ -144,11 +146,16 @@ function updateMenu(returning = false) {
   reset.hidden = !visible || !playing
   if (!visible) {
     canvas.hidden = true
+    if (!document.hidden && (mode === 'sync' || launching)) {
+      label.textContent = launching ? 'Запуск игры…' : 'Подключение к MiSTer…'
+      label.hidden = false
+    }
     finishReveal()
     menu.visible(false)
     music(false)
     return
   }
+  if (errorTimeout === undefined) label.hidden = true
   const startup = !playing && shownModel !== label.dataset.state
   shownModel = label.dataset.state
   if (startup) {
@@ -517,8 +524,10 @@ onSoundChange(ready => {
 })
 speaker.addEventListener('click', unlock)
 
-async function show(screen: Screen) {
+function show(screen: Screen) {
   if (label.dataset.state === screen) return
+  window.clearTimeout(loadRetry)
+  const attempt = ++loadAttempt
   // Losing Wi-Fi or changing tabs is not another physical power cycle.
   if (screen === 'off' || screen === 'stopping') {
     shownModel = undefined
@@ -546,7 +555,10 @@ async function show(screen: Screen) {
   music(false)
   label.hidden = false
   standby.hidden = screen !== 'off' && screen !== 'connecting'
-  if (!standby.hidden) prepareAudio()
+  if (!standby.hidden) {
+    warmup()
+    prepareAudio()
+  }
   if (screen === 'stopping') {
     label.replaceChildren(shutdown)
     return
@@ -555,16 +567,19 @@ async function show(screen: Screen) {
     if (label.textContent !== screens[screen]) label.textContent = screens[screen]
     return
   }
-  label.textContent = ''
+  label.textContent = 'Загрузка меню…'
+  void loadMenu(screen, attempt)
   prepareAudio()
+}
+
+async function loadMenu(screen: 'nes' | 'famicom', attempt: number) {
   try {
-    const { art, games } = await preload(screen, screen === 'nes')
-    if (label.dataset.state !== screen || menu) return
+    const { art, games } = await preload(screen)
+    if (attempt !== loadAttempt) return
     menu = new Menu(canvas, art, games, request)
     if (development && preview && params.get('saver') === '1') menu.previewSaver()
     menu.setRegion(region)
     menu.setMasks(masks)
-    label.hidden = true
     updateMenu()
     for (const key of pending) {
       if (mode !== 'menu') break
@@ -573,10 +588,17 @@ async function show(screen: Screen) {
     }
     pending = []
   } catch (error) {
+    if (attempt !== loadAttempt) return
     console.error(error)
-    if (label.dataset.state !== screen) return
-    label.textContent = 'не удалось загрузить меню'
-    delete label.dataset.state
+    menu?.destroy()
+    menu = undefined
+    canvas.hidden = true
+    finishReveal()
+    label.hidden = false
+    label.textContent = 'Не удалось загрузить меню. Повторяем…'
+    // Heartbeats repeat the model, but the service only sends a mode when
+    // it changes. Keep the confirmed mode, region and point across retries.
+    loadRetry = window.setTimeout(() => void loadMenu(screen, attempt), 1500)
   }
 }
 
@@ -594,10 +616,14 @@ function disconnect() {
 function connect() {
   disconnect()
   if (document.hidden) return
+  if (menu || !label.dataset.state) {
+    label.textContent = 'Подключение к MiSTer…'
+    label.hidden = false
+  }
   if (!standby.hidden) prepareAudio()
   if (preview !== null) {
     setMode('menu')
-    void show(development && (preview === 'famicom' || preview === 'nes' || preview === 'stopping' || preview === 'off')
+    show(development && (preview === 'famicom' || preview === 'nes' || preview === 'stopping' || preview === 'off')
       ? preview : 'unknown')
     if (params.get('playing') === '1') setMode('playing', params.get('game') ?? undefined)
     return
@@ -615,16 +641,23 @@ function connect() {
   ws.onerror = lost
   ws.onmessage = event => {
     if (socket !== ws) return
-    window.clearTimeout(watchdog)
-    watchdog = window.setTimeout(lost, 6500)
     const data = event.data
     if (typeof data !== 'string') return
+    // A model heartbeat alone cannot finish a handshake. Reconnect for a
+    // fresh snapshot if the service never follows it with a mode.
+    const model = label.dataset.state
+    const syncing = mode === 'sync' && (model === 'nes' || model === 'famicom')
+    if (!syncing || data === 'menu' || /^(menu|playing|launching) /.test(data) ||
+        (!data.includes(' ') && data !== model)) {
+      window.clearTimeout(watchdog)
+      watchdog = window.setTimeout(lost, 6500)
+    }
     if (data === 'region us' || data === 'region eu') {
       if (label.dataset.state === 'nes') confirmRegion(data === 'region eu' ? 'eu' : 'us')
       return
     }
     if (data.startsWith('disk ')) {
-      if (mode !== 'playing' || label.dataset.state !== 'famicom') return
+      if (mode !== 'playing' || model !== 'famicom') return
       const match = /^disk (CLV-P-H[A-Z]{3}J) ([1-9][0-9]*) ([AB])$/.exec(data)
       if (match && match[1] === launchCode) confirmDisk(match[2], match[3] as 'A' | 'B')
       else if (data === 'disk -') {
@@ -637,7 +670,7 @@ function connect() {
     if (data.startsWith('key ')) {
       if (mode !== 'menu') return
       const key = parseKey(data)
-      if (!key || !['nes', 'famicom'].includes(label.dataset.state ?? '')) return
+      if (!key || !['nes', 'famicom'].includes(model ?? '')) return
       if (key.down) finishReveal()
       window.dispatchEvent(new CustomEvent('classic-input', { detail: key }))
       if (menu) input(key.button, key.down, key.player)
@@ -675,7 +708,6 @@ function connect() {
       return
     }
     if (data.startsWith('point ')) {
-      const model = label.dataset.state
       if (model !== 'famicom' && model !== 'nes') return
       const next = parsePoint(data)
       if (next === null) {
@@ -707,7 +739,6 @@ function connect() {
       // An older menu heartbeat may still be in flight when we send launch.
       if (mode === 'requested') return
       const code = data.slice(5)
-      const model = label.dataset.state
       // Servers can include the last confirmed game if the tab missed its
       // launch. Replaying a menu snapshot must not override a later selection.
       if (mode !== 'menu' && model && /^CLV-P-[A-Z0-9]{5}$/.test(code) && code !== lastReturn) {
@@ -718,7 +749,7 @@ function connect() {
     else if (data.startsWith('playing ')) setMode('playing', data.slice(8))
     else if (data.startsWith('error ')) launchError(data.slice(6))
     // Model announcements are single words. Ignore newer event types.
-    else if (!data.includes(' ')) void show(parseState(data))
+    else if (!data.includes(' ')) show(parseState(data))
   }
 }
 

@@ -4,6 +4,7 @@ from http import HTTPStatus
 import io
 import json
 import re
+import secrets
 import subprocess
 import tarfile
 
@@ -113,6 +114,21 @@ def read_covers(model, manifest, games=None):
     return images
 
 
+def cover_pack(model, covers):
+    # Use browser-native FormData parsing. Only the public PNG names are sent.
+    boundary = secrets.token_hex(16)
+    parts = []
+    for path, image in covers.items():
+        name = path.removeprefix(model + '/')
+        parts.extend([
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+             'filename="cover.png"\r\nContent-Type: image/png\r\n\r\n').encode(),
+            image, b'\r\n',
+        ])
+    parts.append(f'--{boundary}--\r\n'.encode())
+    return 'multipart/form-data; boundary=' + boundary, b''.join(parts)
+
+
 class Assets:
     def __init__(self, current, lib=stock.LIB):
         self.current = current
@@ -123,6 +139,7 @@ class Assets:
     def clear(self):
         self.owner = self.covers = None
         self.catalogue = self.games = None
+        self.pack_id = None
         nes_library.bind(self.lib, None)
 
     async def refresh(self, owner):
@@ -134,6 +151,8 @@ class Assets:
         if self.catalogue != owner or games != self.games or type(games) != type(self.games):
             self.clear()
             self.catalogue, self.games = owner, games
+            if isinstance(games, nes_library.Library):
+                self.pack_id = secrets.token_hex(16)
             nes_library.bind(self.lib, games)
 
     async def get(self, model, path):
@@ -151,10 +170,13 @@ class Assets:
                 base = (json.loads(layout.read_bytes()) if isinstance(games, nes_library.Library)
                         else nes_database.menu_data(self.lib))
                 menu = nes_database.visible(base, games)
+                if self.pack_id:
+                    menu['coverPack'] = self.pack_id
                 return json.dumps(menu, separators=(',', ':')).encode()
+            pack = self.pack_id and path == model + '/covers/' + self.pack_id
             if self.owner != owner:
                 if isinstance(games, nes_library.Library):
-                    if path not in games.covers:
+                    if not pack and path not in games.covers:
                         raise KeyError(path)
                     covers = await asyncio.to_thread(library_covers, games)
                 else:
@@ -167,7 +189,7 @@ class Assets:
                 if self.current() != model or mini_usb.session(model) != owner[1]:
                     raise RuntimeError('Mini disconnected')
                 self.owner, self.covers = owner, covers
-            return self.covers[path]
+            return self.covers if pack else self.covers[path]
 
     async def request(self, url, headers):
         if not url.startswith(PREFIX):
@@ -175,7 +197,8 @@ class Assets:
         path = url[len(PREFIX):]
         model = self.current()
         menu = model == 'nes' and path == 'nes/menu.json'
-        if model not in stock.MODELS or not (menu or path.endswith('.png')):
+        pack = model in stock.MODELS and self.pack_id and path == model + '/covers/' + self.pack_id
+        if model not in stock.MODELS or not (menu or pack or path.endswith('.png')):
             return HTTPStatus.NOT_FOUND, [], b''
         try:
             data = await self.get(model, path)
@@ -185,4 +208,6 @@ class Assets:
             print('Classic Mini asset unavailable:', error, flush=True)
             return HTTPStatus.SERVICE_UNAVAILABLE, [], b''
         mime = 'application/json' if menu else 'image/png'
+        if pack:
+            mime, data = cover_pack(model, data)
         return HTTPStatus.OK, [('Content-Type', mime), ('Cache-Control', 'private, no-store')], data

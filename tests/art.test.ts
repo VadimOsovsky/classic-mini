@@ -36,7 +36,7 @@ test('smoke and trash match every authored frame on a 60 Hz clock', { skip: !exi
 })
 
 test('preload waits for both regional cover sets and switching only reads decoded pairs', async t => {
-  const { preload } = await loadArt(t)
+  const { preload, warmup } = await loadArt(t)
   const catalogue = [
     { code: 'A', europeanCover: true }, { code: 'B' }, { code: 'C', europeanCover: true },
   ]
@@ -47,6 +47,7 @@ test('preload waits for both regional cover sets and switching only reads decode
   const thumbnail = Promise.withResolvers<void>()
   class Image {
     src = ''
+    removeAttribute() {}
     naturalWidth = 28
     naturalHeight = 40
     async decode() {
@@ -67,6 +68,9 @@ test('preload waits for both regional cover sets and switching only reads decode
     Reflect.deleteProperty(globalThis, 'document')
   })
 
+  warmup()
+  await setImmediate()
+  assert.ok(!decoded.some(url => url.includes('/covers')))
   let ready = false
   const loading = preload('nes').then(result => { ready = true; return result })
   await setImmediate()
@@ -89,8 +93,67 @@ test('preload waits for both regional cover sets and switching only reads decode
       assert.equal(art.cover(game, true).src, european ? 'data:eu-thumb' : path + '_small.png')
     }
   }
-  assert.equal((await preload('nes')).art, art)
   assert.equal(decoded.length, count)
   catalogue.push({ code: 'NEW' })
-  assert.equal((await preload('nes', true)).games.at(-1)?.code, 'NEW')
+  assert.equal((await preload('nes')).games.at(-1)?.code, 'NEW')
+})
+
+test('a stalled catalogue times out even when the socket stays healthy', async t => {
+  const { preload } = await loadArt(t)
+  Object.assign(globalThis, { Image: class { async decode() {} } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'Image'))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(globalThis, 'fetch', () => new Promise(() => {}))
+  const result = assert.rejects(preload('nes'), /timed out/)
+  await setImmediate()
+  t.mock.timers.tick(8000)
+  await result
+})
+
+test('one pack holds every image and only the matching USB catalogue can reuse it', async t => {
+  const { preload } = await loadArt(t)
+  const catalogue = [{ code: 'A' }, { code: 'B' }]
+  let coverPack = 'first'
+  const requested: string[] = []
+  const delayed = Promise.withResolvers<void>()
+  let count = 0
+  class Image {
+    src = ''
+    async decode() {
+      if (this.src.startsWith('blob:') && ++count === 4) await delayed.promise
+    }
+  }
+  Object.assign(globalThis, { Image })
+  t.after(() => Reflect.deleteProperty(globalThis, 'Image'))
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('menu.json')) return Response.json({ catalogue, coverPack, animations: {} })
+    if (!url.includes('/covers')) return new Response('')
+    requested.push(url)
+    const form = new FormData()
+    for (const { code } of catalogue) {
+      for (const suffix of ['', '_small']) {
+        form.append('covers/' + code + suffix + '.png', new Blob(['image'], { type: 'image/png' }))
+      }
+    }
+    return new Response(form)
+  })
+  let ready = false
+  const loading = preload('nes').then(result => { ready = true; return result })
+  await setImmediate()
+  assert.equal(ready, false)
+  delayed.resolve()
+  const { art, games } = await loading
+  for (const game of games) {
+    assert.ok(art.cover(game))
+    assert.ok(art.cover(game, true))
+  }
+  assert.equal(count, 4)
+  const again = await preload('nes')
+  assert.equal(again.art.cover(games[0]), art.cover(games[0]))
+  assert.deepEqual(requested, ['/classic-mini/mini/nes/covers/first'])
+  coverPack = 'second'
+  const fresh = await preload('nes')
+  assert.notEqual(fresh.art.cover(games[0]), art.cover(games[0]))
+  assert.equal(requested.at(-1), '/classic-mini/mini/nes/covers/second')
+  assert.equal(count, 8)
 })

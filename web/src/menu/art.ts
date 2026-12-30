@@ -4,7 +4,7 @@ import { menuLanguage } from './language.ts'
 import analogPreview from './previews/analog.png'
 import pixelPreview from './previews/pixel.png'
 import optionArrowsUrl from './option-arrows.png'
-import { assetRoot } from '../connection.ts'
+import { assetRoot, bounded } from '../connection.ts'
 
 interface AtlasEntry {
   sourceSize: [number, number]
@@ -14,6 +14,7 @@ interface AtlasEntry {
 
 interface Directory {
   catalogue: Game[]
+  coverPack?: string
   sprites: Record<string, AtlasEntry>
   animations: Record<string, [number, string][]>
   labels: Partial<Record<Language, Record<string, string>>>
@@ -23,7 +24,12 @@ async function decode(url: string) {
   const img = new Image()
   img.crossOrigin = 'anonymous'
   img.src = url
-  await img.decode()
+  try {
+    await bounded(img.decode())
+  } catch (error) {
+    img.removeAttribute('src')
+    throw error
+  }
   return img
 }
 
@@ -84,10 +90,38 @@ function drawCardCursor(ctx: CanvasRenderingContext2D, cursor: HTMLCanvasElement
   }
 }
 
-type CoverPair = { full: HTMLImageElement, small: HTMLImageElement }
+async function loadCatalogue(model: Model, path: string) {
+  const response = await fetch(path + 'menu.json', { signal: AbortSignal.timeout?.(8000), priority: 'high' })
+  if (!response.ok) throw Error('Missing ' + model + ' assets')
+  const data: Directory = await response.json()
+  return data
+}
 
-async function europeanCover(url: string, thumbnail: Promise<HTMLImageElement>): Promise<CoverPair> {
-  const [full, stock] = await Promise.all([decode(url), thumbnail])
+type CoverPair = { full: HTMLImageElement, small: HTMLImageElement }
+type Covers = Map<string, { stock: CoverPair, eu?: CoverPair }>
+
+async function coverPack(path: string, id: string) {
+  const response = await fetch(path + 'covers/' + encodeURIComponent(id), {
+    signal: AbortSignal.timeout?.(12000), priority: 'high',
+  })
+  if (!response.ok) throw Error('Cover pack unavailable: ' + response.status)
+  return response.formData()
+}
+
+async function coverImage(path: string, file: string, pack?: FormData) {
+  if (!pack) return decode(path + file)
+  const blob = pack.get(file)
+  if (!(blob instanceof Blob)) throw Error('Missing cover ' + file)
+  const url = URL.createObjectURL(blob)
+  try {
+    return await decode(url)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+async function europeanCover(scan: Promise<HTMLImageElement>, thumbnail: Promise<HTMLImageElement>): Promise<CoverPair> {
+  const [full, stock] = await Promise.all([scan, thumbnail])
   // Keep the strip geometry identical when switching regions.
   const preview = document.createElement('canvas')
   preview.width = stock.naturalWidth
@@ -98,36 +132,75 @@ async function europeanCover(url: string, thumbnail: Promise<HTMLImageElement>):
   return { full, small: await decode(preview.toDataURL()) }
 }
 
-async function loadCatalogue(model: Model, path: string) {
-  const response = await fetch(path + 'menu.json')
-  if (!response.ok) throw Error('Missing ' + model + ' assets')
-  const data: Directory = await response.json()
-  const covers = new Map<string, { stock: CoverPair, eu?: CoverPair }>()
-  // Decode both regions before the first frame, including offscreen cards.
-  await Promise.all(data.catalogue.map(async game => {
-    const { code } = game
-    const thumb = decode(path + 'covers/' + code + '_small.png')
+async function loadCovers(path: string, data: Directory) {
+  const pack = data.coverPack && typeof Response.prototype.formData === 'function'
+    ? await bounded(coverPack(path, data.coverPack), 12000) : undefined
+  const covers: Covers = new Map()
+  // Resolve the complete set once. Rendering, including a region switch or
+  // a direct join during gameplay, must never request or replace an image.
+  await Promise.all(data.catalogue.map(async ({ code, europeanCover: hasScan }) => {
+    const thumb = coverImage(path, 'covers/' + code + '_small.png', pack)
     const [full, small, eu] = await Promise.all([
-      decode(path + 'covers/' + code + '.png'),
+      coverImage(path, 'covers/' + code + '.png', pack),
       thumb,
-      game.europeanCover
-        ? europeanCover(path + 'covers-eu/' + code + '.png', thumb).catch(() => undefined)
-        : undefined,
+      hasScan ? europeanCover(coverImage(path, 'covers-eu/' + code + '.png', pack), thumb)
+        .catch(() => undefined) : undefined,
     ])
     covers.set(code, { stock: { full, small }, eu })
   }))
-  return { data, covers }
+  return covers
 }
 
-async function assets(model: Model) {
-  const path = assetRoot + model + '/'
-  const [{ data, covers }, atlas, fonts, analog, pixel, optionArrows] = await Promise.all([
-    loadCatalogue(model, path),
-    decode(path + 'atlas.png'),
+// The service changes this identifier when the USB session or catalogue
+// changes. Older servers provide no identifier, so always reload their PNGs.
+let cached: { id: string, covers: Promise<Covers> } | undefined
+async function catalogue(model: Model, path: string) {
+  const data = await bounded(loadCatalogue(model, path))
+  const id = data.coverPack && path + data.coverPack
+  if (id && cached?.id === id) return { data, covers: await cached.covers }
+  const covers = loadCovers(path, data)
+  cached = id ? { id, covers } : undefined
+  try {
+    return { data, covers: await covers }
+  } catch (error) {
+    if (cached?.covers === covers) cached = undefined
+    throw error
+  }
+}
+
+function loadInterface(model: Model) {
+  return Promise.all([
+    decode(assetRoot + model + '/atlas.png'),
     loadFonts(model),
     decode(analogPreview),
     decode(pixelPreview),
     decode(optionArrowsUrl),
+  ])
+}
+
+// Only static files are available during standby. Never reuse a previous
+// console's USB catalogue after a power cycle, even for the same model.
+const interfaces = new Map<Model, ReturnType<typeof loadInterface>>()
+function menuInterface(model: Model) {
+  if (!interfaces.has(model)) {
+    interfaces.set(model, loadInterface(model).catch(error => {
+      interfaces.delete(model)
+      throw error
+    }))
+  }
+  return interfaces.get(model)!
+}
+
+export function warmup() {
+  for (const model of ['nes', 'famicom'] as const) {
+    void menuInterface(model).catch(() => { /* Retry on power-on. */ })
+  }
+}
+
+export async function preload(model: Model) {
+  const path = assetRoot + model + '/'
+  const [{ data, covers }, [atlas, fonts, analog, pixel, optionArrows]] = await Promise.all([
+    catalogue(model, path), menuInterface(model),
   ])
   const cards = new Map<string, HTMLCanvasElement>()
   let cursor: HTMLCanvasElement | undefined
@@ -197,17 +270,5 @@ async function assets(model: Model) {
     art.wallpaper = { ...data, characters: await decode(data.characters) }
   }).catch(() => { /* Keep navigation available without the optional scene. */ })
   return { art, games: data.catalogue }
-}
-
-const cache = new Map<Model, ReturnType<typeof assets>>()
-export function preload(model: Model, refresh = false) {
-  if (refresh) cache.delete(model)
-  if (!cache.has(model)) {
-    cache.set(model, assets(model).catch(error => {
-      cache.delete(model)
-      throw error
-    }))
-  }
-  return cache.get(model)!
 }
 

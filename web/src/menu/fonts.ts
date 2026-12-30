@@ -1,5 +1,5 @@
 import type { Model } from './types.ts'
-import { assetRoot } from '../connection.ts'
+import { assetRoot, bounded } from '../connection.ts'
 
 export type FontSize = 's' | 'm' | 'l' | 'title' | 'copyright'
 type TextStyle = {
@@ -57,7 +57,7 @@ export function parseFont(data: ArrayBuffer) {
 }
 
 async function loadFace(url: string) {
-  const response = await fetch(url)
+  const response = await fetch(url, { signal: AbortSignal.timeout?.(8000) })
   if (!response.ok) throw new Error(`Font unavailable: ${url}`)
   const { png, ...metrics } = parseFont(await response.arrayBuffer())
   const image = new Image()
@@ -99,7 +99,7 @@ const pages = new Map<string, Promise<Face>>()
 function face(model: Model, name: FontSize) {
   const url = `${assetRoot}${model}/fonts/${name}.fnt`
   if (!pages.has(url)) {
-    pages.set(url, loadFace(url).catch(error => {
+    pages.set(url, bounded(loadFace(url)).catch(error => {
       pages.delete(url)
       throw error
     }))
@@ -114,10 +114,10 @@ async function interfaceFonts(model: Model) {
 
 export async function loadFonts(model: Model) {
   // Keep the factory metrics and fall back to their PNGs if a webfont fails.
-  const vector = Promise.all([
+  const vector = bounded(Promise.all([
     document.fonts.load('500 24px ClassicInter', 'AaЯя'),
     document.fonts.load('500 24px ClassicJP', 'ゲーム'),
-  ]).then(faces => faces.every(list => list.length > 0), () => false)
+  ]), 1500).then(faces => faces.every(list => list.length > 0), () => false)
   const [native, western, title, copyright, ready] = await Promise.all([
     interfaceFonts(model), interfaceFonts('nes'), face(model, 'title'), face(model, 'copyright'),
     vector,
