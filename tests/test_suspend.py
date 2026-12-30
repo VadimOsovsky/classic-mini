@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 from pathlib import Path
 import struct
@@ -550,6 +551,53 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         error = self.service.request('resume famicom CLV-P-HAAAJ', self.model, self.changed, self.failed)
         self.assertEqual(error, 'resume')
         self.assertFalse(self.service.guard.exists())
+
+    async def test_full_launch_masks_only_the_new_session_through_boot_or_restore(self):
+        for point in (None, self.point):
+            events = []
+            hidden = asyncio.Event()
+
+            async def black(on):
+                if on and not events:
+                    events.append('no reader')
+                    raise OSError(errno.ENXIO, 'Main is opening the FIFO')
+                events.append('black' if on else 'visible')
+                if on:
+                    hidden.set()
+
+            async def load(*args):
+                await hidden.wait()
+                events.append('restored' if point else 'loaded')
+
+            self.black.side_effect = black
+            with patch.object(launcher.pause, 'session_pid', side_effect=['123', '123', None] + ['456'] * 6), \
+                    patch.object(launcher, 'resume' if point else 'zaparoo', side_effect=load):
+                await asyncio.wait_for(launcher.load_game(self.rom, point, 'rgb'), 2)
+            self.assertEqual(events, ['no reader', 'black', 'restored' if point else 'loaded', 'visible'])
+
+    async def test_launch_cancellation_releases_only_the_same_main(self):
+        for current in ('456', '789'):
+            hidden = asyncio.Event()
+            stopped = asyncio.Event()
+
+            async def load(*args):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+            self.black.reset_mock()
+            self.black.side_effect = lambda on: hidden.set()
+            with patch.object(launcher.pause, 'session_pid', side_effect=['123', '456', current]), \
+                    patch.object(launcher, 'zaparoo', side_effect=load):
+                task = asyncio.create_task(launcher.load_game(self.rom, None, 'rgb'))
+                await asyncio.wait_for(hidden.wait(), 1)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(self.black.await_args_list, [call(True), call(False)] if current == '456'
+                                 else [call(True)])
 
     @unittest.skipUnless(launcher.sys.platform == 'linux', 'Needs Linux inotify')
     async def test_resume_only_after_main_closed_the_state(self):

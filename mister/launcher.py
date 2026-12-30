@@ -1,6 +1,7 @@
 """Launch only locally installed Classic Mini catalogue entries through Zaparoo."""
 import asyncio
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -21,6 +22,8 @@ LIB = Path('/media/fat/linux/classic-mini')
 WORLD = 'Super Mario Bros. (World).nes'
 LAUNCH_TIMEOUT = 12
 NS_PER_SECOND = 1_000_000_000
+BOOT_SETTLE = .2
+RESTORE_SETTLE = .12
 
 
 def resolve(model, code, games=GAMES, lib=LIB):
@@ -119,11 +122,50 @@ async def resume(path, point, display='rgb'):
         finally:
             os.close(fd)
         # Allow core reset to deassert before sending the restore key.
-        await asyncio.sleep(.2)
+        await asyncio.sleep(BOOT_SETTLE)
         if not await active_rom(path):
             raise RuntimeError('Lost game before restore')
         await suspend.restore(number)
         print('Classic Mini restored slot', number, path.name, flush=True)
+
+
+async def load_game(path, point, display):
+    # Main replaces both its PID and command FIFO. Watch in parallel with
+    # Zaparoo: waiting for media.active first can expose the title screen.
+    previous = pause.session_pid()
+    load = asyncio.create_task(resume(path, point, display) if point else zaparoo(path, display))
+    hidden = None
+    try:
+        while not load.done():
+            done, _ = await asyncio.wait({load}, timeout=.01)
+            if done:
+                break
+            pid = pause.session_pid()
+            if not pid or pid == previous:
+                continue
+            try:
+                await pause.set_black(True)
+                hidden = pid
+            except (OSError, ValueError) as error:
+                # The capabilities file is published before input_poll opens
+                # the FIFO. Missing pipe / no reader is normal at this point.
+                if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ENXIO):
+                    continue
+                print('Classic Mini launch blackout unavailable:', error, flush=True)
+            break
+        await load
+        if hidden:
+            # F1-F4 acknowledge dispatch only. Keep the picture hidden for
+            # the restore and several complete frames, including at 50 Hz.
+            await asyncio.sleep(RESTORE_SETTLE if point else BOOT_SETTLE)
+            if pause.session_pid() != hidden:
+                raise RuntimeError('Classic Mini session changed during launch')
+    finally:
+        if not load.done():
+            load.cancel()
+            await asyncio.gather(load, return_exceptions=True)
+        if hidden and pause.session_pid() == hidden:
+            await pause.set_black(False)
 
 
 async def active_rom(path):
@@ -514,8 +556,7 @@ class Launcher:
                 self.clock.unfreeze(self.pause_pid)
                 print('Classic Mini continued in place', self.pause_pid, flush=True)
             else:
-                action = resume(path, point, display) if point else zaparoo(path, display)
-                await asyncio.wait_for(action, timeout=LAUNCH_TIMEOUT)
+                await asyncio.wait_for(load_game(path, point, display), timeout=LAUNCH_TIMEOUT)
                 pid = pause.session_pid()
                 self.clock.start(pid, self.pending, point.seconds if point else 0)
                 self.disk_pid = self.disk_side = None
