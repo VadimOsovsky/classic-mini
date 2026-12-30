@@ -483,6 +483,8 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             position = '+8' if mode == 'rgb' else '0'
             self.assertIn(f'<option name="Analog H-Position" value="{position}"/>', xml)
             self.assertEqual(xml.count('Analog H-Position'), 1)
+            self.assertIn('<option name="Scale" value="Normal"/>', xml)
+            self.assertIn('<option name="Vertical Crop" value="Disabled"/>', xml)
             self.assertIn('"Palette" value="NES Classic"', xml)
             self.assertEqual('Vertical Overscan' in xml, mode == 'rgb')
             self.assertNotIn('index="3"', xml)

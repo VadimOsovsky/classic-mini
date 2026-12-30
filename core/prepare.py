@@ -31,7 +31,7 @@ def prepare(root, pal, out):
     for name in ('NES.qpf', 'NES.qsf', 'NES.sdc', 'NES.srf', 'NES.sv', 'files.qip', 'COPYING'):
         shutil.copy2(root / name, out / name)
     # Normalize only the touched files before applying the source changes.
-    for name in ('NES.sv', 'rtl/nes.v', 'rtl/ppu.sv', 'rtl/video.sv', 'files.qip', 'sys/osd.v',
+    for name in ('NES.sv', 'rtl/nes.v', 'rtl/ppu.sv', 'rtl/video.sv', 'rtl/composite_board.sv', 'files.qip', 'sys/osd.v',
                  'sys/sys_top.v'):
         path = out / name
         path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))

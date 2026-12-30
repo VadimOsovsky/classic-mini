@@ -3,14 +3,14 @@ import type { Language, Model } from './types.ts'
 export type Region = 'us' | 'eu'
 
 export const nesLabels = {
-  en: ['Menu language', 'Game region', 'America', 'Europe'],
+  en: ['Menu language', 'Game region', 'USA', 'Europe'],
   fr: ['Langue du menu', 'Région des jeux', 'Amérique', 'Europe'],
   de: ['Menüsprache', 'Spielregion', 'Amerika', 'Europa'],
   it: ['Lingua del menu', 'Regione dei giochi', 'America', 'Europa'],
   es: ['Idioma del menú', 'Región de los juegos', 'América', 'Europa'],
   nl: ['Menutaal', 'Spelregio', 'Amerika', 'Europa'],
   pt: ['Idioma do menu', 'Região dos jogos', 'América', 'Europa'],
-  ru: ['Язык меню', 'Регион игр', 'Америка', 'Европа'],
+  ru: ['Язык меню', 'Регион игр', 'США', 'Европа'],
 } as const
 
 const europeanTitles: Record<string, string> = {

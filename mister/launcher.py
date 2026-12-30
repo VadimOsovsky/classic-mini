@@ -198,14 +198,15 @@ def mgl_for(path, display, lib=LIB):
     # custom palette file: Main would then change the user's NES.f3.
     options = [
         ('System Type', 'PAL' if pal else 'NTSC'), ('Savestates to SDCard', 'On'),
-        ('Composite Filter', 'Off' if pal and display == 'rf' else composite),
+        # Main resolves MGL names against all rows, including hidden ones.
+        ('PAL Video Filter' if pal else 'Composite Filter', 'Off' if pal and display == 'rf' else composite),
         # Pixel Perfect needs the CRT alignment correction. Explicitly
         # restore neutral position for both CRT Filter profiles.
         ('Analog H-Position', '+8' if display == 'rgb' else '0'),
         ('Palette', 'NES Classic'), ('Scandoubler Fx', 'None'),
         ('Overscan', 'Vertical Overscan' if display == 'rgb' else 'Normal'),
         ('Vertical Crop', 'Disabled'),
-        ('Scale', 'Narrower HV-Integer' if display == 'rgb' else 'Normal'),
+        ('Scale', 'Normal'),
     ]
     if path.suffix == '.fds':
         # The tablet supplies the core's dedicated FDS button.

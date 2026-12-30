@@ -22,6 +22,16 @@ module mini_video_tb;
             doubled = mode[0];
             step = doubled ? 4 : 8;
             line = 341*step;
+
+            // Start the zero-position test with the RGB correction latched.
+            // AV and RF must be neutral on the very first frame after VS.
+            setting = 7'd8;
+            vs = 1;
+            #1 clk = 1; #1 clk = 0;
+            vs = 0;
+            #1 clk = 1; #1 clk = 0;
+            if (analog.delay_clocks !== 264 + 8*step) $fatal(1,"RGB correction missing");
+
             for (idx = 0; idx <= 65; idx = idx + 1) begin
                 setting = idx == 65 ? 127 : idx;
                 shift = idx == 65 ? 0 : (idx <= 32 ? idx : idx-65);

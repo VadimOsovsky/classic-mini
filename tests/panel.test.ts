@@ -150,13 +150,17 @@ test('NES switches languages and requests a region change on separate rows', () 
   assert.equal(panel.index, 0)
   assert.deepEqual(text.filter(([size]) => size === 'm'), [
     ['m', 'Язык меню', 250, 312], ['m', 'Русский', 840, 312],
-    ['m', 'Регион игр', 250, 408], ['m', 'Америка', 840, 408],
+    ['m', 'Регион игр', 250, 408], ['m', 'США', 840, 408],
   ])
   assert.equal(panel.tap(610, 360), undefined)
   assert.equal(panel.tap(860, 600), undefined)
   for (const lang of ['en', 'fr', 'de', 'it', 'es', 'nl', 'pt', 'ru']) {
     assert.equal(panel.input('→'), 'click')
     assert.equal(panel.art.language, lang)
+    if (lang === 'en') {
+      draw(350)
+      assert.ok(text.some(([, value, x, y]) => value === 'USA' && x === 840 && y === 408))
+    }
   }
   assert.equal(panel.tap(650, 312), '←')
   assert.equal(panel.tap(1030, 312), '→')

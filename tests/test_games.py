@@ -134,9 +134,11 @@ class PalCatalogue(unittest.TestCase):
                         xml = launcher.mgl_for(path, mode, dest)
                         self.assertIn(f'"System Type" value="{system}"', xml)
                         preset = 'Budget TV' if mode == 'av' else 'Off'
-                        self.assertIn(f'"Composite Filter" value="{preset}"', xml)
+                        name = 'PAL Video Filter' if system == 'PAL' else 'Composite Filter'
+                        self.assertIn(f'"{name}" value="{preset}"', xml)
+                        self.assertEqual(xml.count(' Filter"'), 1)
                     if system == 'PAL':
-                        self.assertIn('"Composite Filter" value="Off"', launcher.mgl_for(path, 'rf', dest))
+                        self.assertIn('"PAL Video Filter" value="Off"', launcher.mgl_for(path, 'rf', dest))
             world = games / launcher.WORLD
             world.write_bytes(cart())
             famicom = dest / 'Famicom' / 'CLV-P-HAAAJ - Super Mario Bros..nes'
