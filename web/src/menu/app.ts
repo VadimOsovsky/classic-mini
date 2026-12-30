@@ -23,12 +23,12 @@ export class Menu {
   private leavingPanel?: Panel
   private point?: SuspendPoint
   private erasure?: ReturnType<typeof pointErasure>
-  private launch?: { at: number, onBlack: () => void }
+  private launch?: { blackAt: number, onBlack: () => void }
   private request: (command: MenuCommand) => void
   savePending = false
   private options: Panel['options'] = { display: 'rgb', toggles: [true, false, false] }
   private frame?: number
-  private refreshAt = 0
+  private lastIdleFrame?: string
   private hints: ReturnType<typeof drawHome> = []
   private saveTimer?: number
   private storageKey: string
@@ -105,14 +105,14 @@ export class Menu {
 
   beginLaunch(onBlack: () => void) {
     // sys_home_floating_cards leaves 200 ms for the smoke before fadeOut.
-    this.launch = { at: performance.now() + (this.erasure ? 200 : 0), onBlack }
-    this.refreshAt = 0
+    this.launch = { blackAt: performance.now() + (this.erasure ? 200 : 0) + blackOutMs, onBlack }
+    this.lastIdleFrame = undefined
     this.visible(true)
   }
 
   cancelLaunch() {
     this.launch = undefined
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   // Hide only the visual. If launch fails the paused game is still valid.
@@ -120,7 +120,7 @@ export class Menu {
     if (!this.point) return
     this.erasure = pointErasure(this.nav, this.point, performance.now())
     if (this.erasure) sound('smoke')
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   setPoint(point?: SuspendPoint) {
@@ -132,17 +132,17 @@ export class Menu {
 
   setMasks(masks: Record<string, number>) {
     for (const game of this.nav.games) game.saveMask = masks[game.code] ?? 0
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   failed() {
     this.nav.panel.failed()
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   setSlots(slots?: Slots) {
     this.nav.setSlots(slots, !!this.activePoint)
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   receiveSlots(slots: Slots) {
@@ -191,12 +191,12 @@ export class Menu {
     this.nav = new Navigation(this.art.model, games, { code, sort, offset }, this.nav.layout)
     this.nav.panel.cursors = cursors
     this.describe()
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   visible(on: boolean) {
     if (on && this.frame === undefined) {
-      this.refreshAt = 0
+      this.lastIdleFrame = undefined
       this.render(performance.now())
     } else if (!on && this.frame !== undefined) {
       cancelAnimationFrame(this.frame)
@@ -219,7 +219,7 @@ export class Menu {
     this.nav.layout = menuLayout(width, height)
     this.ctx.setTransform(width / 1280, 0, 0, height / this.height, 0, 0)
     this.ctx.imageSmoothingEnabled = false
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
     // Resizing clears the bitmap. ResizeObserver runs after the animation
     // frame, so repaint now without ticking input or starting a second loop.
     if (this.frame !== undefined && !this.launch) this.drawMenu(performance.now())
@@ -252,17 +252,36 @@ export class Menu {
     panel?.draw(ctx, ms, nav.layout.extra)
   }
 
+  // Continuous motion follows every display refresh. Once everything has
+  // settled, redraw only when the authored pointer sprite actually changes.
+  private idleFrame(ms: number) {
+    const { nav, panel } = this
+    if (this.launch || this.leavingPanel) return
+    if (panel) return panel.idleFrame(ms)
+    if (this.point || ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt) + 300 ||
+        ms < nav.sortAt + 2000) return
+    if (nav.focus === 'slots') {
+      const slots = nav.panel
+      if (slots.mode === 'move' || slots.mode === 'confirm' ||
+          ms < slots.slotAt + 300 || ms < slots.lockUntil ||
+          (slots.mode === 'empty' && ms < nav.focusAt + 3000) ||
+          (slots.effect && ms < slots.effect.at + (slots.effect.kind === 'delete' ? 1180 : 320))) return
+    }
+    return this.art.animation('cursor_thumbnails', ms)
+  }
+
   private render = (ms: number) => {
     const { ctx, art, nav } = this
     if (this.leavingPanel?.closed(ms)) {
       this.leavingPanel = undefined
-      this.refreshAt = 0
+      this.lastIdleFrame = undefined
     }
     if (this.panel) this.panelEffect(this.panel.tick(ms))
     else if (!this.savePending) this.action(nav.tick(ms), ms)
-    const panel = this.panel ?? this.leavingPanel
-    if (ms >= this.refreshAt) {
-      const progress = this.launch ? Math.max(0, Math.min(1, (ms - this.launch.at) / blackOutMs)) : 0
+    const idle = this.idleFrame(ms)
+    if (idle === undefined || idle !== this.lastIdleFrame) {
+      this.lastIdleFrame = idle
+      const progress = this.launch ? Math.max(0, 1 - Math.max(0, this.launch.blackAt - ms) / blackOutMs) : 0
       this.drawMenu(ms, 1 + progress)
       if (this.launch && progress > 0) {
         if (nav.focus === 'games') expandGame(ctx, art, nav, ms, 1 + progress)
@@ -279,12 +298,6 @@ export class Menu {
           return
         }
       }
-      // Idle animation is authored at 30 Hz. Skip identical frames in menus.
-      const moving = ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt, nav.slotAt, panel?.start ?? -Infinity,
-        nav.panel.dialogAt, nav.panel.dialogOutAt, nav.panel.effect?.at ?? -Infinity) + 320
-      const fading = ms < nav.sortAt + 2050 || (nav.focus === 'slots' && ms < nav.focusAt + 3050)
-      this.refreshAt = this.launch || moving || fading ||
-        ms < nav.panel.lockUntil || panel?.transitioning(ms) ? ms : ms + 1000 / 30 - 2
     }
     this.frame = requestAnimationFrame(this.render)
   }
@@ -292,7 +305,7 @@ export class Menu {
   private openEntry(index: number, now: number) {
     this.nav.release()
     this.leavingPanel = undefined
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
     sound('click')
     if (entries(this.art.model)[index][0] === 'manual') this.request({ type: 'manual' })
     else this.panel = new Panel(this.art, this.nav.games, index, now, this.options)
@@ -301,7 +314,7 @@ export class Menu {
   private action(action: Action, now: number) {
     if (!action) return
     const { nav } = this
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
     if (action === 'open') {
       this.openEntry(nav.top, now)
     } else if (action === 'verifyHold') {
@@ -362,13 +375,14 @@ export class Menu {
       this.panel = undefined
       sound('cancel')
     } else sound(effect)
-    this.refreshAt = 0
+    this.lastIdleFrame = undefined
   }
 
   input(button: string, down: boolean, player = 1) {
     if (this.savePending && down) return
     const now = performance.now()
     if (this.panel) {
+      this.lastIdleFrame = undefined
       this.panelEffect(this.panel.input(button, down, now))
       return
     }
@@ -462,6 +476,7 @@ export class Menu {
   }
 
   release() {
+    this.lastIdleFrame = undefined
     this.nav.release()
     this.panel?.release()
   }

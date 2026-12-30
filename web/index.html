@@ -96,11 +96,11 @@
       #reset[hidden], #disk[hidden] { pointer-events: none; }
       @media (prefers-reduced-motion: no-preference) {
         #disk::after { transition: background-position-x 500ms steps(10); }
-        #disk:not([hidden]) { animation: disk-in 167ms steps(5); }
+        #disk:not([hidden]) { animation: disk-in 167ms ease-out; }
         @keyframes disk-in { from { clip-path: inset(25% 35%); } to { clip-path: inset(0); } }
-        #reset:disabled svg { animation: waiting 600ms steps(2) 200ms infinite alternate; }
+        #reset:disabled svg { animation: waiting 600ms ease-in-out 200ms infinite alternate; }
         @keyframes waiting { to { translate: -12% 0; } }
-        main:not([hidden])[style] { animation: notice 2s steps(6) both; }
+        main:not([hidden])[style] { animation: notice 2s ease-in-out both; }
         @keyframes notice {
           0%, 100% { clip-path: inset(50% 0); }
           8%, 92% { clip-path: inset(0); }
@@ -151,10 +151,10 @@
       @media (prefers-reduced-motion: no-preference) {
         dialog p:empty {
           width: 9px; height: 9px; color: #2bfffe; background: #0073ef;
-          animation: loading 600ms step-end infinite;
+          animation: loading 600ms ease-in-out infinite;
         }
         @keyframes loading {
-          0% { box-shadow: -18px -6px, 18px 0 #0073ef; }
+          0%, 100% { translate: 0 0; box-shadow: -18px -6px, 18px 0 #0073ef; }
           33% { translate: 0 -6px; background: currentColor; box-shadow: -18px 6px #0073ef, 18px 6px #0073ef; }
           66% { translate: 0 0; background: #0073ef; box-shadow: -18px 0 #0073ef, 18px -6px; }
         }

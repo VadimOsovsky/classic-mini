@@ -2,7 +2,7 @@ import { drawCursor } from './carousel.ts'
 import { assetRoot } from '../connection.ts'
 import type { Art } from './types.ts'
 import type { Navigation } from './navigation.ts'
-import { trash, type SlotPanel } from './slots.ts'
+import { dragTarget, slotX, trash, type SlotPanel } from './slots.ts'
 import type { help, box } from './home.ts'
 
 export interface SuspendPoint {
@@ -42,7 +42,7 @@ export function parsePoint(message: string): SuspendPoint | null | undefined {
   return { code: match[1], seconds: Number(match[2]), image: decode(match[3]), since: performance.now() }
 }
 
-export function parseSlots(message: string, point?: SuspendPoint): { code: string, slots: Slots } | undefined {
+export function parseSlots(message: string, point?: SuspendPoint, previewsFor?: string): { code: string, slots: Slots } | undefined {
   const match = /^slots (CLV-P-[A-Z0-9]{5}) (\[.*\])$/.exec(message)
   if (!match) return
   let items: unknown
@@ -55,8 +55,12 @@ export function parseSlots(message: string, point?: SuspendPoint): { code: strin
         !validTime(item.seconds) || !validImage(item.image)) return
   }
   const current = point?.code === match[1] ? point.image : undefined
+  // A reply can arrive after the carousel has moved on. Only the save
+  // indicators are still needed for those games, not the four PNGs.
+  const previews = previewsFor === undefined || previewsFor === match[1]
   const slots = items.map(item => item && {
-    id: item.id, seconds: item.seconds, image: decode(item.image, current), locked: item.locked ?? false,
+    id: item.id, seconds: item.seconds, locked: item.locked ?? false,
+    image: previews ? decode(item.image, current) : undefined,
   })
   return { code: match[1], slots }
 }
@@ -75,7 +79,6 @@ const local = (art: Art, key: string, en: string) => {
 }
 const homeX = 159, homeY = 588
 const floatingY = 330
-export const slotX = (slot: number) => 250 + 260 * slot
 
 export function pointHit(x: number, y: number, active = true) {
   if (!active) return Math.abs(x - 135) <= 78 && Math.abs(y - 603) <= 58
@@ -351,13 +354,12 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   const stopped = holding || saving || bouncing || releasing
   const opening = 1 - outExpo((ms - nav.focusAt) / 300)
   const offset = 1 - outExpo((ms - nav.focusAt) / 400)
-  const move = active ? 1 - outExpo((ms - panel.slotAt) / 300) : 0
   const enteringList = outExpo((ms - panel.floatAt) / 300)
   const background = active ? (panel.floatAt === nav.focusAt ? 0 : 1 - enteringList) : enteringList
   const restarted = fx?.kind === 'release' ? fx.at + 200 : fx?.kind === 'bounce' ? fx.at + 300 : -Infinity
   const { dy, flap } = hover(ms - Math.max(panel.floatAt, restarted))
-  const x = slotX(panel.floatingSlot)
-  const cx = x + (180 - x) * opening - 21 * offset + (slotX(panel.previousSlot) - x) * move
+  const x = active ? panel.position(ms).x : slotX(panel.floatingSlot)
+  const cx = mix(x, 180, opening) - 21 * offset
   let cy = floatingY + (591 + nav.layout.pointOffset - floatingY) * opening - 3 * offset + 40 * background
   if (holding) cy += 80 + 20 * panel.holdProgress
   else if (releasing) cy += (80 + 20 * fx.progress) * (1 - outSine(age / 200))
@@ -365,7 +367,7 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   else if (saving) cy = mix(floatingY + (fx.card ? 100 : 0), 540, outSine(age / panel.saveDropMs))
   else cy += dy
   ctx.save()
-  ctx.translate(Math.round(cx), Math.round(cy))
+  ctx.translate(cx, cy)
   if (scale !== 1) ctx.scale(scale, scale)
   art.sprite(ctx, 'resume_card_float', -102, -90, 204, 180)
   if (active) art.sprite(ctx, 'resume_card_active', -96, -84, 192, 168)
@@ -380,8 +382,6 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   ctx.restore()
 }
 
-const dragTarget = (i: number) => i === trash ? [1106, 494, 2 / 3] : [slotX(i) - 36, 520, 1]
-
 function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
   const { effect: fx, slot } = panel
   const age = ms - (fx?.at ?? -Infinity)
@@ -393,7 +393,6 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
   const card = fx?.card ?? panel.slots?.[from]
   if (!card) return
   const to = deleting || dropping ? fx.to : slot
-  const t = outExpo((ms - panel.slotAt) / 500)
   const opened = ms - panel.slotAt
   const bin = deleting && age >= 200 ? art.animation('trash_in', Math.min(666, age - 200))
     : to === trash ? art.animation('trash_open', Math.min(199, opened))
@@ -401,8 +400,7 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
   const size = deleting && age >= 200 ? 1.2 - 0.2 * clamp((age - 250) / 50) : 1
   art.sprite(ctx, bin, 1158 - 48 * size, 588 - 72 * size, 96 * size, 144 * size)
   if (deleting && age >= 200) return
-  const origin = dragTarget(panel.previousSlot)
-  const [x, y, scale] = dragTarget(to)
+  const { x, y, scale } = deleting || dropping ? dragTarget(to) : panel.position(ms)
   ctx.save()
   if (deleting) {
     const fall = 1 - Math.cos(clamp(age / 200) * Math.PI / 2)
@@ -417,9 +415,8 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
     ctx.scale(k, k)
   } else {
     const slide = 1 - clamp(picking / 80)
-    ctx.translate(mix(origin[0], x, t) + slide * 30, mix(origin[1], y, t) + slide * 20)
-    const k = mix(origin[2], scale, t)
-    ctx.scale(k, k)
+    ctx.translate(x + slide * 30, y + slide * 20)
+    ctx.scale(scale, scale)
     arrows(ctx, art, picking, true)
   }
   savedCard(ctx, art, card, from, panel, ms, false, !dropping && !deleting)
@@ -515,7 +512,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
     ctx.restore()
   }
   if (locks) {
-    const cx = mix(slotX(panel.previousSlot), slotX(slot), outExpo((ms - panel.slotAt) / 300))
+    const cx = panel.position(ms).x
     drawCursor(ctx, art, cx, 540, 192, 168, true)
     // defaultscene.scn: cursor_component z=6, lock_icon z=7. Include
     // neighbouring icons while the cursor is travelling between cards.

@@ -8,6 +8,10 @@ type Effect = 'save' | 'bounce' | 'release' | 'moveSlot' | 'return' | 'delete'
 type LockMotion = { kind: 'toggle', at: number, locked: boolean } | { kind: 'shake', at: number }
 
 export const trash = 4
+export const slotX = (slot: number) => 250 + 260 * slot
+export const dragTarget = (slot: number) => slot === trash
+  ? { x: 1106, y: 494, scale: 2 / 3 } : { x: slotX(slot) - 36, y: 520, scale: 1 }
+
 // Match slots.masks on MiSTer. Each position sets exactly one bit, with
 // protected points in the high nibble and ordinary points in the low one.
 export function slotMask(slots: Slots) {
@@ -36,6 +40,7 @@ export class SlotPanel {
   slot = 0
   previousSlot = 0
   slotAt = -Infinity
+  private slideFrom?: ReturnType<typeof dragTarget>
   floatingSlot = 0
   floatAt = -Infinity
   source?: number
@@ -61,6 +66,22 @@ export class SlotPanel {
 
   get saveDropMs() { return this.effect?.card ? 20 : 100 }
 
+  // A second direction may arrive before the first slide has finished.
+  // Keep the visual position separate from the selected save's identity.
+  position(now: number) {
+    const moving = this.mode === 'move' || this.mode === 'confirm'
+    const to = moving ? dragTarget(this.slot) : { x: slotX(this.slot), y: 540, scale: 1 }
+    const from = this.slideFrom
+    const t = (now - this.slotAt) / (moving ? 500 : 300)
+    if (!from || t >= 1) return to
+    const p = Math.min(1, 1.001 * (1 - 2 ** (-10 * Math.max(0, t))))
+    return {
+      x: from.x + (to.x - from.x) * p,
+      y: from.y + (to.y - from.y) * p,
+      scale: from.scale + (to.scale - from.scale) * p,
+    }
+  }
+
   // The card lands before MiSTer finishes writing. Only the renderer may
   // use this position until the server supplies a real revision.
   landedSlot(now: number) {
@@ -76,6 +97,7 @@ export class SlotPanel {
     const saved = this.slots ? nearest(this.slots, from) : -1
     this.mode = this.hasPoint && (floating || saved < 0) ? 'floating' : saved < 0 ? 'empty' : 'list'
     this.previousSlot = this.slot = this.mode === 'list' ? saved : from
+    this.slideFrom = undefined
     this.slotAt = -Infinity
     if (this.mode === 'floating') this.floatingSlot = from
     if (this.mode !== 'empty' && this.slots) this.remember()
@@ -174,6 +196,7 @@ export class SlotPanel {
     if (this.slot === slot) return
     this.release()
     this.effect = undefined
+    this.slideFrom = this.position(now)
     this.previousSlot = this.slot
     this.slot = slot
     this.slotAt = now
@@ -284,6 +307,7 @@ export class SlotPanel {
       this.effect = undefined
       this.mode = 'move'
       this.source = this.previousSlot = this.slot
+      this.slideFrom = undefined
       this.moveAt = this.slotAt = now
       return 'click'
     }

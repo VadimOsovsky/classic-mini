@@ -89,6 +89,11 @@ async function loadFace(url: string) {
 }
 
 type Face = Awaited<ReturnType<typeof loadFace>>
+type Layout = {
+  width: number
+  letters: { x: number, char: string, face: Face, glyph?: Glyph, scale: number }[]
+  measured?: number
+}
 const pages = new Map<string, Promise<Face>>()
 
 function face(model: Model, name: FontSize) {
@@ -126,6 +131,7 @@ export class Fonts {
   private readonly faces: Record<FontSize, Face>
   private readonly alternatives: Face[]
   private readonly vector: boolean
+  private readonly layouts = new Map<string, Layout>()
 
   constructor(faces: Record<FontSize, Face>, extra?: Pick<Record<FontSize, Face>, 's' | 'm' | 'l'>,
               vector = false) {
@@ -140,7 +146,10 @@ export class Fonts {
 
   // The shipped faces each contain a subset of the character repertoire.
   // Preserve the requested baseline when borrowing a missing glyph.
-  private layout(size: FontSize, text: string, spacing: number) {
+  private layout(size: FontSize, text: string, spacing: number): Layout {
+    const key = size + '/' + spacing + '/' + text
+    const cached = this.layouts.get(key)
+    if (cached) return cached
     const target = this.faces[size]
     let width = 0
     const letters = Array.from(text, char => {
@@ -154,7 +163,14 @@ export class Fonts {
       width += (glyph ? glyph.advance * scale : target.size) + spacing
       return { x, char, face, glyph, scale }
     })
-    return { width: letters.length ? width - spacing : 0, letters }
+    const layout = { width: letters.length ? width - spacing : 0, letters }
+    // Keep repeated HUD labels and titles cheap, without retaining every
+    // licence line or every playtime ever displayed on this tablet.
+    if (text.length <= 160) {
+      if (this.layouts.size >= 256) this.layouts.delete(this.layouts.keys().next().value!)
+      this.layouts.set(key, layout)
+    }
+    return layout
   }
 
   measure(size: FontSize, text: string, spacing = 0) {
@@ -196,7 +212,8 @@ export class Fonts {
     const { color = '#fff', align = 'left', valign = 'top', spacing = 0,
             scale = 1, maxWidth = Infinity } = style
     const target = this.faces[size]
-    const { letters, width } = this.layout(size, text, spacing)
+    const layout = this.layout(size, text, spacing)
+    const { letters, width } = layout
     const sx = Math.min(scale, maxWidth / width)
     const offsetX = { left: 0, center: width / 2, right: width }[align]
     const offsetY = { top: 0, middle: target.lineHeight / 2, bottom: target.lineHeight,
@@ -214,7 +231,7 @@ export class Fonts {
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
       ctx.fillStyle = color
-      const measured = ctx.measureText(text).width
+      const measured = layout.measured ??= ctx.measureText(text).width
       if (measured > 0 && width > 0) {
         ctx.scale(width / measured, 1)
         ctx.fillText(text, 0, target.baseline)

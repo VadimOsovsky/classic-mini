@@ -232,6 +232,29 @@ test('an empty resume menu has one target and closes on up, B or inactivity', ()
 
 const point = { id: '0123456789abcdef', seconds: 42 }
 
+test('a fast reversal keeps the current cursor and card position, even halfway to the trash', () => {
+  for (const floating of [false, true]) {
+    const nav = new Navigation('nes', catalog)
+    nav.setSlots([point, point, null, null], floating)
+    tap(nav, '↓', 0)
+    tap(nav, '→', 500)
+    const midway = nav.panel.position(540)
+    assert.ok(midway.x > 250 && midway.x < 510)
+    tap(nav, '←', 540)
+    assert.deepEqual(nav.panel.position(540), midway)
+    assert.equal(nav.panel.position(840).x, 250)
+    assert.equal(nav.slot, 0)
+    if (floating) continue
+    tap(nav, 'SELECT', 900)
+    tap(nav, '←', 1000)
+    const lifted = nav.panel.position(1050)
+    assert.ok(lifted.scale < 1 && lifted.scale > 2 / 3)
+    tap(nav, '→', 1050)
+    assert.deepEqual(nav.panel.position(1050), lifted)
+    assert.deepEqual(nav.panel.position(1550), { x: 214, y: 520, scale: 1 })
+  }
+})
+
 test('waiting for the slot snapshot never queues A, and Down restores the cursor for that game', () => {
   const nav = new Navigation('famicom', catalog)
   nav.setSlots(undefined, true)

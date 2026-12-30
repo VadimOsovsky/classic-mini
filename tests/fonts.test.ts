@@ -38,14 +38,19 @@ test('BMFont uses signed offsets, full Unicode IDs and real space advances', () 
   assert.deepEqual(calls, [[79, 38], [2, 6, 12, 20, -1, 2, 12, 20], [2, 6, 12, 20, 23, 2, 12, 20]])
   const vector = new Fonts({ s: face, m: face, l: face, title: face, copyright: face }, undefined, true)
   const shaped: unknown[][] = []
+  let measurements = 0
   const screen = {
-    ...ctx, measureText: () => ({ width: 40 }),
+    ...ctx, measureText() { measurements++; return { width: 40 } },
     scale(...args: number[]) { shaped.push(args) },
     fillText(...args: unknown[]) { shaped.push(args) },
   }
   vector.draw(screen as CanvasRenderingContext2D, 's', '゛ ゛', 100, 50, { align: 'center', valign: 'middle' })
   assert.deepEqual(calls.at(-1), [79, 38])
   assert.deepEqual(shaped, [[1, 1], [42 / 40, 1], ['゛ ゛', 0, 19]])
+  vector.draw(screen as CanvasRenderingContext2D, 's', '゛ ゛', 125, 60, { scale: 2 })
+  assert.equal(measurements, 1)
+  vector.draw(screen as CanvasRenderingContext2D, 'm', '゛ ゛', 125, 60)
+  assert.equal(measurements, 2)
   assert.throws(() => parseFont(bytes.slice(0, -1)))
 })
 

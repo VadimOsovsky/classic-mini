@@ -634,7 +634,7 @@ function connect() {
       return
     }
     if (data.startsWith('slots ')) {
-      const result = parseSlots(data, suspended)
+      const result = parseSlots(data, suspended, menu?.code)
       if (!result) return
       masks[result.code] = slotMask(result.slots)
       menu?.setMasks(masks)

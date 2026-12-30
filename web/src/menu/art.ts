@@ -75,6 +75,8 @@ async function assets(model: Model) {
   ])
   const covers = new Map<string, HTMLImageElement>()
   const cards = new Map<string, HTMLCanvasElement>()
+  const durations = new Map(Object.entries(data.animations).map(([name, frames]) =>
+    [name, frames.reduce((sum, [duration]) => sum + duration, 0)]))
   // Loading the long license list must never block the gamepad-ready screen.
   licenses ??= fetch(assetRoot + 'licenses.txt').then(response => response.ok ? response.text() : '').catch(() => '')
   let licenseText = ''
@@ -136,7 +138,7 @@ async function assets(model: Model) {
     },
     animation(name, ms) {
       const frames = data.animations[name]
-      let at = ms % frames.reduce((sum, [duration]) => sum + duration, 0)
+      let at = ms % durations.get(name)!
       for (const [duration, sprite] of frames) {
         if (at < duration) return sprite
         at -= duration

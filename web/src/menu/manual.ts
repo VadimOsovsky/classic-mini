@@ -136,7 +136,7 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
       const direction = visiblePage ? Math.sign(number - visiblePage) : 0
       visiblePage = number
       sheetMotion = slide(canvas, t => {
-        const offset = Math.round(12 * (1 - t)) * 3
+        const offset = 36 * (1 - t)
         return { transform: direction ? `translateX(${direction * offset}px)` : `translateY(${offset}px)` }
       })
     } catch (reason) {

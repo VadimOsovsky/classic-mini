@@ -29,6 +29,15 @@ test('slot metadata requires an exact revision and a real boolean for protection
   assert.equal(packet({ id: first.id.toUpperCase() }), undefined)
 })
 
+test('late carousel replies retain slot metadata without decoding offscreen previews', () => {
+  const png = 'iVBORw0KGgo='
+  const data = 'slots ' + code + ' ' + JSON.stringify([{ ...locked, image: png }, null, null, null])
+  const image = { src: 'data:image/png;base64,' + png } as HTMLImageElement
+  const point = { code, image, since: 0, seconds: 120 }
+  assert.deepEqual(parseSlots(data, point, 'CLV-P-HAAUJ')?.slots[0], { ...locked, image: undefined })
+  assert.equal(parseSlots(data, point, code)?.slots[0]?.image, image)
+})
+
 test('Down from a temporary point focuses the closest save, B restores the floating cursor', () => {
   const panel = open(saved, true)
   panel.press('→', 100)

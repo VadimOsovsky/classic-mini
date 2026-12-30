@@ -1015,6 +1015,47 @@ test('display choices are confirmed per model and only appended to launch and re
   assert.equal(ws.sent[4], 'resume famicom CLV-P-HABVJ 0 abcdef0123456789 rf')
 })
 
+test('floating cards and the reset gauge redraw on every refresh, static sprites only once', async t => {
+  storage.clear()
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  const { window, canvas, tick } = await open('menu-cadence')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 108 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive(slots(null, firstPoint, null, null))
+  const frame = () => {
+    canvas.sprites.length = 0
+    tick(now += 1000 / 60)
+    return canvas.sprites
+  }
+  const moving = (sprite: string) => {
+    now += 3500
+    for (let i = 0; i < 12; i++) assert.ok(frame().includes(sprite), sprite + ' frame ' + i)
+  }
+  moving('resume_card_float_home')
+  press(ws, 707)
+  moving('resume_card_float')
+  press(ws, PAD_B)
+  press(ws, 706)
+  press(ws, 705)
+  press(ws, PAD_A)
+  now += 500
+  assert.ok(frame().includes('cursor_h'))
+  // The fake atlas returns an unchanged pointer for the entire test.
+  assert.equal(frame().length, 0)
+  press(ws, 706)
+  ws.receive('key 1 304 1')
+  moving('meter_gauge')
+  ws.receive('key 1 304 0')
+  assert.ok(frame().includes('btn_init_on'))
+  assert.ok(!canvas.sprites.includes('meter_gauge'))
+  assert.equal(frame().length, 0)
+})
+
 test('touch selects either display card directly, with no action in the gap or margins', async t => {
   storage.clear()
   const { window, canvas, tick } = await open('display-touch')
@@ -1701,7 +1742,8 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
   t.after(() => Reflect.deleteProperty(globalThis, 'matchMedia'))
   const code = canvas.name
-  const now = performance.now()
+  // (201.4 + 100) - 201.4 falls just short of 100 in floating point.
+  const now = 201.4
   t.mock.method(performance, 'now', () => now)
   press(ws, PAD_A)
   ws.receive('launching ' + code)

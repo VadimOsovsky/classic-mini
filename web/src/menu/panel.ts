@@ -70,6 +70,15 @@ export class Panel {
     return this.leaving !== undefined ? !this.closed(ms) : ms - this.start < duration
   }
 
+  idleFrame(ms: number) {
+    const elapsed = ms - this.start
+    if (this.transitioning(ms) || this.holding !== undefined ||
+        elapsed < this.confirmedAt + duration ||
+        (this.dialog && ms < (this.dialog.leaving ?? this.dialog.start) + duration)) return
+    if (this.icon === 'btn_option' && this.index === settings.length) return 'reset'
+    return this.art.animation(this.icon === 'btn_display' ? 'cursor_v' : 'cursor_h', elapsed)
+  }
+
   tick(ms: number): Exclude<Effect, 'close'> {
     if (this.leaving !== undefined) return
     if (this.dialog?.leaving !== undefined && ms - this.dialog.leaving >= duration) this.dialog = undefined
@@ -232,9 +241,9 @@ export class Panel {
   }
 
   private radio(ctx: Context, elapsed: number, selected: boolean, x: number, y: number) {
-    // Expand and settle on the same 3 px grid as the original 12 × 12 sprite.
+    // Scale continuously while settling back onto the original sprite grid.
     const age = elapsed - this.confirmedAt
-    const extra = selected && age >= 0 ? Math.round(3 * (1 - enter(age))) * 3 : 0
+    const extra = selected && age >= 0 ? 9 * (1 - enter(age)) : 0
     const half = 18 + extra
     this.art.sprite(ctx, selected ? 'radiobtn_on' : 'radiobtn_off', x - half, y - half, half * 2, half * 2)
   }
@@ -328,7 +337,8 @@ export class Panel {
   private confirm(ctx: Context, ms: number, dialog: NonNullable<Panel['dialog']>) {
     const { art } = this
     const { sprite, fonts } = art
-    const shift = dialog.leaving === undefined ? 1 - enter(ms - dialog.start) : exit(ms - dialog.leaving)
+    const entered = enter((dialog.leaving ?? ms) - dialog.start)
+    const shift = 1 - entered * (dialog.leaving === undefined ? 1 : 1 - exit(ms - dialog.leaving))
     ctx.save()
     ctx.translate(640, 360 + Math.round(720 * shift))
     box(ctx, art, 646, 374)
