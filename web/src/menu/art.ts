@@ -62,20 +62,51 @@ function makeCard(model: Model, name: string, width: number, height: number, sha
   return canvas
 }
 
+type CoverPair = { full: HTMLImageElement, small: HTMLImageElement }
+
+async function europeanCover(url: string, thumbnail: Promise<HTMLImageElement>): Promise<CoverPair> {
+  const [full, stock] = await Promise.all([decode(url), thumbnail])
+  // Keep the strip geometry identical when switching regions.
+  const preview = document.createElement('canvas')
+  preview.width = stock.naturalWidth
+  preview.height = stock.naturalHeight
+  const ctx = preview.getContext('2d')!
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(full, 0, 0, preview.width, preview.height)
+  return { full, small: await decode(preview.toDataURL()) }
+}
+
+async function loadCatalogue(model: Model, path: string) {
+  const response = await fetch(path + 'menu.json')
+  if (!response.ok) throw Error('Missing ' + model + ' assets')
+  const data: Directory = await response.json()
+  const covers = new Map<string, { stock: CoverPair, eu?: CoverPair }>()
+  // Decode both regions before the first frame, including offscreen cards.
+  await Promise.all(data.catalogue.map(async game => {
+    const { code } = game
+    const thumb = decode(path + 'covers/' + code + '_small.png')
+    const [full, small, eu] = await Promise.all([
+      decode(path + 'covers/' + code + '.png'),
+      thumb,
+      game.europeanCover
+        ? europeanCover(path + 'covers-eu/' + code + '.png', thumb).catch(() => undefined)
+        : undefined,
+    ])
+    covers.set(code, { stock: { full, small }, eu })
+  }))
+  return { data, covers }
+}
+
 async function assets(model: Model) {
   const path = assetRoot + model + '/'
-  const [data, atlas, fonts, analog, pixel, optionArrows] = await Promise.all([
-    fetch(path + 'menu.json').then(response => {
-      if (!response.ok) throw Error('Missing ' + model + ' assets')
-      return response.json() as Promise<Directory>
-    }),
+  const [{ data, covers }, atlas, fonts, analog, pixel, optionArrows] = await Promise.all([
+    loadCatalogue(model, path),
     decode(path + 'atlas.png'),
     loadFonts(model),
     decode(analogPreview),
     decode(pixelPreview),
     decode(optionArrowsUrl),
   ])
-  const covers = new Map<string, HTMLImageElement>()
   const cards = new Map<string, HTMLCanvasElement>()
   const durations = new Map(Object.entries(data.animations).map(([name, frames]) =>
     [name, frames.reduce((sum, [duration]) => sum + duration, 0)]))
@@ -83,24 +114,6 @@ async function assets(model: Model) {
   licenses ??= fetch(assetRoot + 'licenses.txt').then(response => response.ok ? response.text() : '').catch(() => '')
   let licenseText = ''
   void licenses.then(text => { licenseText = text })
-  const keys = data.catalogue.flatMap(({ code }) => [code, code + '_small'])
-  await Promise.all(keys.map(async key => covers.set(key, await decode(path + 'covers/' + key + '.png'))))
-  const european = new Map<string, HTMLImageElement | undefined>()
-  async function loadEuropean(code: string) {
-    european.set(code, undefined)
-    // Optional scans can arrive after the first frame. Keep the factory strip dimensions.
-    const image = await decode(path + 'covers-eu/' + code + '.png')
-    const thumb = covers.get(code + '_small')!
-    const preview = document.createElement('canvas')
-    preview.width = thumb.naturalWidth
-    preview.height = thumb.naturalHeight
-    const ctx = preview.getContext('2d')!
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(image, 0, 0, preview.width, preview.height)
-    const small = await decode(preview.toDataURL())
-    european.set(code, image)
-    european.set(code + '_small', small)
-  }
   let language = menuLanguage(model, undefined)
   const art: Art = {
     model,
@@ -110,10 +123,9 @@ async function assets(model: Model) {
     setLanguage(next) { language = menuLanguage(model, next) },
     get fonts() { return language === 'ja' ? fonts.ja : fonts.latin },
     cover(game, small) {
-      const key = game.code + (small ? '_small' : '')
-      if (!game.useEuropeanCover || !game.europeanCover) return covers.get(key)!
-      if (!european.has(game.code)) void loadEuropean(game.code).catch(() => { /* keep stock pair */ })
-      return european.get(key) ?? covers.get(key)!
+      const { stock, eu } = covers.get(game.code)!
+      const pair = game.useEuropeanCover && eu ? eu : stock
+      return small ? pair.small : pair.full
     },
     text: key => key === 'sys_copyright_oss_Text' ? licenseText
       : data.labels[language]?.[key] ?? data.labels.en?.[key] ?? key,

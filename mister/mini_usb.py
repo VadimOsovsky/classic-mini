@@ -15,6 +15,7 @@ else:
 
 
 RAM = Path('/tmp/famicom-usb-bridge/rom')
+FDS_VIEW = stock.ROOT / 'USB' / 'famicom'
 EXTRAS = '/var/lib/classic-mini'
 WORLD = 'Super Mario Bros. (World).nes'
 WORLD_SHA = '0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea'
@@ -80,20 +81,44 @@ def read_game(model, code, pal, lib=stock.LIB):
     return data
 
 
+def release_fds():
+    source = RAM / 'famicom'
+    if source.is_dir() and FDS_VIEW.is_dir() and source.samefile(FDS_VIEW):
+        subprocess.run(['umount', '-l', str(FDS_VIEW)], check=True, timeout=2)
+
+
 @contextmanager
 def staged(path, data):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    out = path.open('xb')
+    # Zaparoo identifies .fds by the NES library root. Expose tmpfs there
+    # only while loading, and never write through the SD card path.
+    disk = path.suffix == '.fds'
+    if disk and path.parent != FDS_VIEW:
+        raise ValueError('Unexpected FDS path')
+    source = RAM / 'famicom' / path.name if disk else path
+    source.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if disk:
+        release_fds()
+        FDS_VIEW.mkdir(parents=True, exist_ok=True)
+        if FDS_VIEW.is_symlink() or FDS_VIEW.is_mount() or any(FDS_VIEW.iterdir()):
+            raise OSError('FDS mount point is in use')
+    out = source.open('xb')
     try:
         with out:
             out.write(data)
+        if disk:
+            subprocess.run(['mount', '--bind', str(source.parent), str(FDS_VIEW)], check=True, timeout=2)
+            if not source.samefile(path):
+                raise OSError('FDS image is not visible')
         yield
     finally:
-        path.unlink(missing_ok=True)
+        source.unlink(missing_ok=True)
+        if disk:
+            release_fds()
 
 
 def clean_ram():
     # Recover only our dedicated tmpfs files after an unclean server exit.
+    release_fds()
     for model in stock.MODELS:
         for path in (RAM / model).glob('*'):
             if path.name == WORLD or re.fullmatch(r'CLV-P-[A-Z]{5} - .+\.(nes|fds)', path.name):

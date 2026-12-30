@@ -317,6 +317,34 @@ test('five toolbar icons preserve the Famicom row height and both measured Japan
   assert.ok(!sprites.some(([name]) => name.startsWith('cursor_game_')))
 })
 
+test('toolbar and in-game manual fills extend under all four edges of the stationary cursor', () => {
+  for (const model of ['nes', 'famicom'] as const) {
+    const { ctx, art, nav } = scene(model)
+    const bounds = new Map<string, number[]>()
+    art.sprite = (_, name, x, y, w, h) => bounds.set(name, [x, y, w, h])
+    function checkFrame() {
+      const [x, y, w, h] = bounds.get('btn_menubar_active')!
+      // The 6 px border ends at the centre of each 32 px corner tile.
+      const [left, top] = bounds.get('cursor_1.png')!
+      const [right, bottom] = bounds.get('cursor_9.png')!
+      const overlaps = [left + 16 - x, top + 16 - y, x + w - right - 16, y + h - bottom - 16]
+      assert.ok(overlaps.every(px => px >= 1 && px < 6), String(overlaps))
+      bounds.clear()
+    }
+    nav.layout = menuLayout(2732, 2048)
+    drawPlaying(ctx, art, nav)
+    checkFrame()
+    nav.input('↑', true, 0)
+    drawHome(ctx, art, nav, 100)
+    assert.deepEqual(bounds.get('btn_menubar_active')!.slice(2), [96, 70])
+    for (let i = 0; i < nav.topCount; i++) {
+      nav.selectTop(i, i * 400 + 200)
+      drawHome(ctx, art, nav, i * 400 + 500)
+      checkFrame()
+    }
+  }
+})
+
 test('both systems use the selected language and fall back only when the string is absent', () => {
   for (const model of ['nes', 'famicom'] as const) {
     const { art, nav, ctx, sprites } = scene(model)
@@ -331,7 +359,7 @@ test('both systems use the selected language and fall back only when the string 
     nav.selectTop(2, 1)
     drawHome(ctx, art, nav, 301)
     assert.deepEqual(labels, ['Язык', 'Game List', 'Select', 'Back', 'OK'])
-    assert.equal(sprites.find(([name]) => name === 'btn_menubar_active')[1], 592)
+    assert.equal(sprites.find(([name]) => name === 'btn_menubar_active')[1], 590)
     assert.equal(sprites.find(([name]) => name === 'cursor_1.png')[1], 576)
     assert.equal(sprites.find(([name]) => name === 'btn_language')[1], 640 - 36 * 1.2)
   }

@@ -75,6 +75,36 @@ class PhysicalMedia(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, 'Unexpected local copy'):
                 migrate_mini.verified_copies('famicom', self.root, games)
 
+    def test_fds_view_is_temporary_and_never_written_to(self):
+        ram = self.root / 'ram'
+        view = self.root / 'USB/famicom'
+        path = view / 'CLV-P-HABQJ - Akumajou Dracula.fds'
+        source = ram / 'famicom' / path.name
+        with patch.object(mini_usb, 'RAM', ram), patch.object(mini_usb, 'FDS_VIEW', view), \
+                patch.object(mini_usb.subprocess, 'run') as command, \
+                patch.object(Path, 'samefile', side_effect=[True, True]):
+            with self.assertRaises(asyncio.CancelledError):
+                with mini_usb.staged(path, b'disk'):
+                    self.assertEqual(source.read_bytes(), b'disk')
+                    self.assertFalse(path.exists())
+                    raise asyncio.CancelledError
+            self.assertFalse(source.exists())
+            self.assertEqual([c.args[0] for c in command.call_args_list], [
+                ['mount', '--bind', str(source.parent), str(view)],
+                ['umount', '-l', str(view)],
+            ])
+        with patch.object(mini_usb, 'RAM', ram), patch.object(mini_usb, 'FDS_VIEW', view), \
+                patch.object(mini_usb.subprocess, 'run', side_effect=OSError) as command:
+            with self.assertRaises(OSError), mini_usb.staged(path, b'disk'):
+                self.fail('Should not launch if mounting failed')
+            self.assertFalse(source.exists())
+            self.assertFalse(path.exists())
+            path.write_bytes(b'other')
+            with self.assertRaises(OSError), mini_usb.staged(path, b'disk'):
+                self.fail('Should not obscure files')
+            self.assertEqual(path.read_bytes(), b'other')
+            command.assert_called_once()
+
     async def test_rom_exists_only_while_loading_even_on_failure_or_cancel(self):
         with patch.object(mini_usb, 'read_game', return_value=self.data) as read, \
                 patch.object(launcher, 'resolve', return_value=self.path):

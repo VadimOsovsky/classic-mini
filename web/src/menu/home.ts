@@ -97,6 +97,14 @@ function caption(ctx: Context, art: Art, x: number, y: number, scale: number, la
   ctx.restore()
 }
 
+function highlightButton(ctx: Context, art: Art, x: number, y: number, frame = { x, y, width: 96, height: 70 }) {
+  // The atlas border sits outside the button. Extend the fill underneath it
+  // so independent rounding at fractional scales cannot expose the background.
+  const overlap = frame.x === x && frame.y === y && frame.width === 96 && frame.height === 70 ? 2 : 0
+  art.sprite(ctx, 'btn_menubar_active', x - 48 - overlap, y - 35 - overlap, 96 + 2 * overlap, 70 + 2 * overlap)
+  drawCursor(ctx, art, frame.x, frame.y, frame.width, frame.height)
+}
+
 function toolbar(ctx: Context, art: Art, nav: Navigation, ms: number) {
   const active = nav.focus === 'top'
   const y = nav.headerY(ms)
@@ -106,11 +114,7 @@ function toolbar(ctx: Context, art: Art, nav: Navigation, ms: number) {
   art.sprite(ctx, 'menubar_U_2', 640 - width / 2, barY, width, 120)
   const buttons = entries(art.model)
   const x = topX(nav.top, nav.topCount)
-  if (active) {
-    art.sprite(ctx, 'btn_menubar_active', x - 48, y - 35, 96, 70)
-    const frame = nav.cursorFrame(ms)
-    drawCursor(ctx, art, frame.x, frame.y, frame.width, frame.height)
-  }
+  if (active) highlightButton(ctx, art, x, y, nav.cursorFrame(ms))
   for (const [i, [name, key, english]] of buttons.entries()) {
     const bx = topX(i, buttons.length)
     const motion = nav.button(i, ms)
@@ -208,8 +212,7 @@ export function drawPlaying(ctx: Context, art: Art, nav: Navigation) {
   ctx.restore()
 
   const y = nav.headerY(0)
-  art.sprite(ctx, 'btn_menubar_active', manualX - 48, y - 35, 96, 70)
-  drawCursor(ctx, art, manualX, y, 96, 70)
+  highlightButton(ctx, art, manualX, y)
   art.sprite(ctx, 'manual', manualX - 42, y - 42, 84, 84)
 }
 

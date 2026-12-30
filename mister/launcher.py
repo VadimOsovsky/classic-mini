@@ -28,8 +28,10 @@ RESTORE_SETTLE = .12
 
 def resolve(model, code, games=GAMES, lib=LIB):
     name, _, _ = mini_usb.entry(model, code, nes_pal.enabled(code, lib), lib)
-    if name.endswith('.fds') and (games / 'boot0.rom').stat().st_size != 8192:
-        raise ValueError('Missing FDS BIOS')
+    if name.endswith('.fds'):
+        if (games / 'boot0.rom').stat().st_size != 8192:
+            raise ValueError('Missing FDS BIOS')
+        return mini_usb.FDS_VIEW / name
     return mini_usb.RAM / model / name
 
 
