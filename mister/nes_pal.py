@@ -9,8 +9,10 @@ import subprocess
 import zipfile
 
 if __package__:
+    from . import nes_library
     from .import_games import LIB, NES_NAMES, cartridge
 else:
+    import nes_library
     from import_games import LIB, NES_NAMES, cartridge
 
 MANIFEST = 'nes-pal.json'
@@ -119,7 +121,7 @@ def region(lib=LIB):
 def select(value, lib=LIB):
     if value not in ('us', 'eu'):
         raise ValueError('Invalid NES region')
-    if value == 'eu':
+    if value == 'eu' and nes_library.current(lib) is None:
         entries = json.loads((lib / MANIFEST).read_text())
         if not isinstance(entries, dict) or not all('CLV-P-' + key in entries for key in EUROPE):
             raise ValueError('Incomplete PAL catalogue')
@@ -129,6 +131,9 @@ def select(value, lib=LIB):
 
 
 def enabled(code, lib=LIB):
+    library = nes_library.current(lib)
+    if library is not None:
+        return region(lib) == 'eu' and library.pal(code)
     if extra(code):
         return region(lib) == 'eu' and 'eu' in collection(lib).get('games', {}).get(code, {})
     return (code.startswith('CLV-P-N') and (code[6:] in EUROPE or code[6:] in SHARED)

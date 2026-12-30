@@ -1,6 +1,23 @@
 import type { Game, Language } from './types.ts'
 import type { Region } from './language.ts'
 
+export function manualFile(link?: string | null) {
+  if (!link) return
+  const local = /^\/classic-mini\/mini\/manuals\/([A-Za-z0-9_-]+\.pdf)$/.exec(link)
+  if (local) return local[1]
+  if (!link.startsWith('https://') || /[\s\\]/.test(link)) return
+  try {
+    const url = new URL(link)
+    if (!url.username && !url.password) return url.href
+  } catch { /* malformed link */ }
+}
+
+export function regionalManual(game: Pick<Game, 'europeanManuals'>, region: Region, language: Language) {
+  if (region !== 'eu') return
+  const links = game.europeanManuals
+  return manualFile(links?.[language] ?? links?.default ?? links?.en)
+}
+
 // Scans come from the connected console's menu. Only accept a local file
 // belonging to this card. Other languages fall back to the English manual.
 export function palBooklet(game: Pick<Game, 'code' | 'palBooklets'>, region: Region, language: Language) {

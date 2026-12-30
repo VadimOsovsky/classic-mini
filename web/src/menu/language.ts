@@ -19,8 +19,9 @@ const europeanTitles: Record<string, string> = {
   'CLV-P-NACBE': 'Shadow Warriors',
 }
 
-export function regionalTitle(code: string, region: Region) {
-  return region === 'eu' ? europeanTitles[code] : undefined
+export function regionalTitle(code: string, region: Region, name?: string | null) {
+  // Only legacy menus lack the field. Explicit null means the same title.
+  if (region === 'eu') return name === undefined ? europeanTitles[code] : name ?? undefined
 }
 
 const choices: Record<Model, readonly Language[]> = {

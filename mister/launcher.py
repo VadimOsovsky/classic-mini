@@ -38,7 +38,7 @@ def resolve(model, code, games=GAMES, lib=LIB):
 @asynccontextmanager
 async def cartridge(path, code):
     model = path.parent.name
-    data = await asyncio.to_thread(mini_usb.read_game, model, code, nes_pal.enabled(code))
+    data = await asyncio.to_thread(mini_usb.read_game, model, code, nes_pal.enabled(code), use_database=True)
     if resolve(model, code) != path:
         raise RuntimeError('Mini game changed before launch')
     with mini_usb.staged(path, data):

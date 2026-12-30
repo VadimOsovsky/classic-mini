@@ -69,4 +69,6 @@ test('preload waits for both regional cover sets and switching only reads decode
   }
   assert.equal((await preload('nes')).art, art)
   assert.equal(decoded.length, count)
+  catalogue.push({ code: 'NEW' })
+  assert.equal((await preload('nes', true)).games.at(-1)?.code, 'NEW')
 })

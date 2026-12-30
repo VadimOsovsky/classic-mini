@@ -94,7 +94,7 @@ export class Menu {
     this.options.region = region
     for (const game of this.nav.games) {
       const stock = this.originals.get(game.code)!
-      const name = regionalTitle(game.code, region)
+      const name = regionalTitle(game.code, region, stock.europeanName)
       game.name = name ?? stock.name
       game.title = name?.toLowerCase() ?? stock.title
       game.useEuropeanCover = region === 'eu'
@@ -106,6 +106,7 @@ export class Menu {
   manual() {
     const game = this.nav.games[this.nav.index]
     return { code: game.code, title: game.name, region: this.region, palBooklets: game.palBooklets,
+      manual: game.manual, europeanManuals: game.europeanManuals,
       language: this.art.language, back: this.art.text('sys_manual_hud_Back') }
   }
 

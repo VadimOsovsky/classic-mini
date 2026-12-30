@@ -1,0 +1,153 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from mister import import_games as stock, launcher, mini_assets, mini_usb, nes_database as db, nes_library, nes_pal
+
+
+class NesDatabase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.lib = Path(temp.name)
+        self.stock = 'CLV-P-NAAAE'
+        self.extra = 'CLV-P-NXCOE'
+        self.rom = b'NES\x1a\x01' + bytes(11 + 16384)
+        self.pdf = self.extra + '-en-123456abcdef.pdf'
+        self.menu = {'catalogue': [
+            dict(code=self.stock, name='Super Mario Bros.'),
+            dict(code=self.extra, name='Contra', europeanCover=True, palBooklets={'en': self.pdf}),
+        ], 'sprites': {'test': 1}}
+        folder = self.lib / 'web/mini/nes'
+        folder.mkdir(parents=True)
+        (folder / 'menu.json').write_text(json.dumps(self.menu))
+        (self.lib / 'nes.json').write_text(json.dumps({self.stock: {
+            'file': self.stock + ' - Super Mario Bros.nes', 'sha256': 'unused'}}))
+        regions = {r: dict(label=r, sha256=stock.sha(self.rom)) for r in ['us', 'eu']}
+        (self.lib / nes_pal.COLLECTION).write_text(json.dumps({'games': {self.extra: regions}}))
+        self.raw = db.build(self.menu, self.lib)
+        self.games = db.decode(self.raw)
+
+    def test_paths_and_language(self):
+        self.assertTrue(all(g['hidden'] is False for g in self.games.values()))
+        self.assertTrue(self.games[self.stock]['rom'].endswith('/world.nes'))
+        game = self.games[self.extra]
+        self.assertTrue(game['rom'].endswith('-us.nes'))
+        self.assertTrue(game['eu']['rom'].endswith('-eu.nes'))
+        self.assertTrue(game['thumbnail'].endswith('_small.png'))
+        self.assertTrue(game['eu']['cover'].endswith('-eu.png'))
+        self.assertEqual(game['eu']['manuals']['en'], db.MANUAL + self.pdf)
+
+    async def test_usb_menu_refresh_and_legacy_console(self):
+        server = mini_assets.Assets(lambda: 'nes', self.lib)
+        url = mini_assets.PREFIX + 'nes/menu.json'
+        with patch.object(mini_usb, 'session', return_value=('1', 2)), \
+                patch.object(mini_usb, 'transfer', return_value=self.raw) as usb:
+            status, headers, body = await server.request(url, {})
+            self.assertEqual(status, 200)
+            self.assertEqual(dict(headers)['Content-Type'], 'application/json')
+            self.assertNotIn(b'/var/', body)
+            self.assertEqual(json.loads(body)['catalogue'][1]['palBooklets'], {'en': self.pdf})
+            usb.return_value = self.raw.replace(b'"hidden": false', b'"hidden": true', 1)
+            menu = json.loads((await server.request(url, {}))[2])
+            self.assertEqual([g['code'] for g in menu['catalogue']], [self.extra])
+            self.assertEqual(menu['sprites'], self.menu['sprites'])
+            usb.return_value = b'missing'
+            self.assertEqual(json.loads((await server.request(url, {}))[2]), self.menu)
+            usb.return_value = b'{}'
+            self.assertEqual((await server.request(url, {}))[0], 503)
+
+    def test_launch_checks_hidden_and_untrusted_paths(self):
+        with patch.object(mini_usb, 'session', return_value=('1', 2)), \
+                patch.object(db, 'read', return_value=self.games), \
+                patch.object(mini_usb, 'transfer', return_value=self.rom) as usb:
+            def launch():
+                return mini_usb.read_game('nes', self.extra, True, self.lib, use_database=True)
+            self.assertEqual(launch(), self.rom)
+            self.assertIn('-eu.nes', usb.call_args.args[1])
+            game = self.games[self.extra]
+            game['hidden'] = True
+            with self.assertRaises(ValueError):
+                launch()
+            game['hidden'] = False
+            game['eu']['rom'] = '/etc/passwd'
+            with self.assertRaises(ValueError):
+                launch()
+            game['cover'] = '../../bad.png'
+            with self.assertRaises(ValueError):
+                mini_assets.read_covers('nes', {'nes/covers/' + self.extra + '.png': ''}, self.games)
+            usb.assert_called_once()
+
+    def test_invalid_flags_and_duplicates(self):
+        for raw in (self.raw.replace(b'false', b'"false"'),
+                    self.raw.replace(self.extra.encode(), self.stock.encode())):
+            with self.assertRaises(ValueError):
+                db.decode(raw)
+
+
+class IndependentCatalogue(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.lib = Path(temp.name)
+        self.addCleanup(nes_library.bind, self.lib, None)
+        self.code = 'CLV-P-N0001'
+        self.rom = b'NES\x1a\x01' + bytes(11 + 16384)
+        self.game = dict(code=self.code, name='New Game', rom='test.nes', cover='box.png',
+                         manual='https://example.org/new.pdf', hidden=False, players=2,
+                         eu=dict(name='European Title', rom='pal.nes', cover='pal.png',
+                                 manuals={'de': 'https://example.org/de.pdf'}))
+
+    def raw(self):
+        return json.dumps(dict(version=2, games=[self.game])).encode()
+
+    async def test_no_local_catalogue_or_manifests(self):
+        import io
+        import tarfile
+        layout = self.lib / 'web/mini/nes/layout.json'
+        layout.parent.mkdir(parents=True)
+        layout.write_text('{"sprites":{}}')
+        server = mini_assets.Assets(lambda: 'nes', self.lib)
+        image = b'\x89PNG\r\n\x1a\n'
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as bundle:
+            for name in ['box.png', 'pal.png']:
+                item = tarfile.TarInfo('var/lib/classic-mini/nes/' + name)
+                item.size = len(image)
+                bundle.addfile(item, io.BytesIO(image))
+        with patch.object(mini_usb, 'session', return_value=('1', 2)), \
+                patch.object(mini_usb, 'transfer', return_value=self.raw()) as usb:
+            url = mini_assets.PREFIX + 'nes/'
+            status, _, data = await server.request(url + 'menu.json', {})
+            self.assertEqual(status, 200)
+            card, = json.loads(data)['catalogue']
+            self.assertNotIn('rom', card)
+            self.assertEqual(card['europeanName'], 'European Title')
+            self.assertEqual(card['manual'], self.game['manual'])
+            self.assertEqual(card['europeanManuals'], self.game['eu']['manuals'])
+            usb.return_value = buf.getvalue()
+            for key in ['covers/' + self.code, 'covers/' + self.code + '_small', 'covers-eu/' + self.code]:
+                self.assertEqual((await server.request(url + key + '.png', {}))[2], image)
+            for region, expected in [('us', 'test.nes'), ('eu', 'pal.nes')]:
+                nes_pal.select(region, self.lib)
+                pal = nes_pal.enabled(self.code, self.lib)
+                self.assertEqual(pal, region == 'eu')
+                path = launcher.resolve('nes', self.code, lib=self.lib)
+                self.assertIn('PAL' if pal else 'NTSC', launcher.mgl_for(path, 'rgb', self.lib))
+                usb.side_effect = [self.raw(), self.rom]
+                self.assertEqual(mini_usb.read_game('nes', self.code, pal, self.lib, use_database=True), self.rom)
+                self.assertIn('/nes/' + expected, usb.call_args.args[1])
+            self.game['hidden'] = True
+            usb.side_effect = [self.raw()]
+            with self.assertRaises(ValueError):
+                mini_usb.read_game('nes', self.code, True, self.lib, use_database=True)
+        server.clear()
+        self.assertIsNone(nes_library.current(self.lib))
+
+    def test_bad_paths_do_not_reach_usb(self):
+        for field, value in [('rom', 'z.nes;reboot'), ('cover', '../test.png'), ('file', 'other.nes'),
+                             ('manual', 'file:///etc/passwd'), ('romSha256', 'not-a-digest')]:
+            with self.subTest(field=field), patch.dict(self.game, {field: value}), self.assertRaises(ValueError):
+                db.decode(self.raw())

@@ -5,5 +5,6 @@ GlobalWorkerOptions.workerSrc = worker
 
 // Importing the menu here would change the reader URL on every menu update.
 export function loadManual(file: string, assetRoot: string) {
-  return getDocument({ url: assetRoot + 'manuals/' + file, wasmUrl: assetRoot + 'pdf/' })
+  const url = file.startsWith('https://') ? file : assetRoot + 'manuals/' + file
+  return getDocument({ url, wasmUrl: assetRoot + 'pdf/' })
 }

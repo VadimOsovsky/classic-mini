@@ -9,9 +9,9 @@ import sys
 import tarfile
 
 if __package__:
-    from . import import_games as stock, nes_pal
+    from . import import_games as stock, nes_library, nes_pal
 else:
-    import import_games as stock, nes_pal
+    import import_games as stock, nes_library, nes_pal
 
 
 RAM = Path('/tmp/famicom-usb-bridge/rom')
@@ -22,6 +22,9 @@ WORLD_SHA = '0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea'
 
 
 def entry(model, code, pal, lib=stock.LIB):
+    library = nes_library.current(lib)
+    if model == 'nes' and library is not None:
+        return library.entry(code, pal)
     if model == 'nes' and nes_pal.extra(code):
         region = 'eu' if pal else 'us'
         item = nes_pal.collection(lib).get('games', {}).get(code, {}).get(region)
@@ -77,13 +80,33 @@ def transfer(model, command, data=b'', timeout=5):
     return result
 
 
-def read_game(model, code, pal, lib=stock.LIB):
-    name, source, digest = entry(model, code, pal, lib)
-    raw = transfer(model, f'test "$(wc -c < {source})" -le 1048576 && cat {source}')
+def read_game(model, code, pal, lib=stock.LIB, *, use_database=False):
+    games = nes_library.current(lib) if model == 'nes' else None
+    if model == 'nes' and use_database:
+        if __package__:
+            from . import nes_database
+        else:
+            import nes_database
+        owner = session(model)
+        games = nes_database.read()
+        active = nes_library.current(lib)
+        if active is not None and (not isinstance(games, nes_library.Library) or games.get(code) != active.get(code)):
+            raise ValueError('NES catalogue changed, refresh the menu')
+    if isinstance(games, nes_library.Library):
+        name, source, digest = games.entry(code, pal)
+    else:
+        name, source, digest = entry(model, code, pal, lib)
+        if games is not None:
+            if code not in games or games[code]['hidden']:
+                raise ValueError('Game unavailable in NES catalogue')
+            source = nes_database.source(games[code], 'rom', source, pal)
+    raw = transfer(model, f'test -f {source} && test ! -L {source} && test "$(wc -c < {source})" -le 1048576 && cat {source}')
+    if model == 'nes' and use_database and session(model) != owner:
+        raise RuntimeError('NES reconnected during launch')
     data = stock.qd_to_fds(raw) if source.endswith('.qd') else stock.cartridge(raw)
-    if stock.sha(data) != digest:
+    if digest is not None and stock.sha(data) != digest:
         raise ValueError(f'Unexpected image for {name}')
-    if pal and code[6:] in nes_pal.SHARED and stock.sha(data[16:]) != nes_pal.SHARED[code[6:]]:
+    if not isinstance(games, nes_library.Library) and pal and code[6:] in nes_pal.SHARED and stock.sha(data[16:]) != nes_pal.SHARED[code[6:]]:
         raise ValueError('Unexpected multi-region cartridge')
     return data
 

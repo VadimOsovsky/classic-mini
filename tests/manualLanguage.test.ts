@@ -1,7 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { palBooklet, selectManualLanguage } from '../web/src/menu/manualLanguage.ts'
+import { manualFile, palBooklet, regionalManual, selectManualLanguage } from '../web/src/menu/manualLanguage.ts'
 import { regionalTitle } from '../web/src/menu/language.ts'
+
+test('USB catalogue selects regional names and PDF links without a client game list', () => {
+  const code = 'CLV-P-N0001'
+  assert.equal(regionalTitle(code, 'eu', 'New title'), 'New title')
+  assert.equal(regionalTitle(code, 'us', 'New title'), undefined)
+  assert.equal(regionalTitle('CLV-P-NXCOE', 'eu', null), undefined)
+  const game = { europeanManuals: { default: '/classic-mini/mini/manuals/edition.pdf',
+    de: 'https://example.org/scan.pdf?v=2' } }
+  assert.equal(regionalManual(game, 'us', 'de'), undefined)
+  assert.equal(regionalManual(game, 'eu', 'de'), game.europeanManuals.de)
+  assert.equal(regionalManual(game, 'eu', 'ru'), 'edition.pdf')
+  assert.equal(manualFile('/classic-mini/mini/manuals/../x.pdf'), undefined)
+  assert.equal(manualFile('javascript:alert(1)'), undefined)
+})
 
 test('PAL scans match the card and language, otherwise keep the stock manual', () => {
   const code = 'CLV-P-NXCOE'

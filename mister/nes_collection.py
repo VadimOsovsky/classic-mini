@@ -115,6 +115,8 @@ def activate(pack, lib=stock.LIB):
             raise RuntimeError('Keep NES Mini connected and return to MENU')
 
     guard()
+    if (lib / 'web/mini/nes/layout.json').exists():
+        raise ValueError('This NES uses games.json. Add the game on the console.')
     manifest = nes_pal.collection(pack)
     layout = json.loads((pack / 'cards.json').read_bytes())
     codes = {'CLV-P-' + v[0] for v in GAMES.values()}
@@ -142,8 +144,7 @@ def activate(pack, lib=stock.LIB):
     for name, digest in manifest['manuals'].items():
         if not re.fullmatch(r'CLV-P-N[A-Z]{4}(-[a-z]{2}-[0-9a-f]{12})?\.pdf', name):
             raise ValueError('Invalid manual name')
-        sums[name] = digest
-    for name, digest in sums.items():
+    for name, digest in {**sums, **manifest['manuals']}.items():
         if stock.sha((pack / name).read_bytes()) != digest:
             raise ValueError('Bad package file ' + name)
     folder = mini_usb.EXTRAS + '/nes'
@@ -175,7 +176,7 @@ def activate(pack, lib=stock.LIB):
             shutil.copyfile(old, backup / old.name)
     for name in manifest['manuals']:
         dest = web / 'manuals' / name
-        if dest.exists() and stock.sha(dest.read_bytes()) != sums[name]:
+        if dest.exists() and stock.sha(dest.read_bytes()) != manifest['manuals'][name]:
             raise FileExistsError(dest)
         if not dest.exists():
             temp = dest.with_suffix('.pdf.new')

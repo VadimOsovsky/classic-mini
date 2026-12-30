@@ -198,7 +198,8 @@ async function assets(model: Model) {
 }
 
 const cache = new Map<Model, ReturnType<typeof assets>>()
-export function preload(model: Model) {
+export function preload(model: Model, refresh = false) {
+  if (refresh) cache.delete(model)
   if (!cache.has(model)) {
     cache.set(model, assets(model).catch(error => {
       cache.delete(model)

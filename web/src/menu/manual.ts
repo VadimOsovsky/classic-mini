@@ -1,7 +1,7 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { assetRoot } from '../connection.ts'
 import type { Menu } from './app.ts'
-import { palBooklet, selectManualLanguage } from './manualLanguage.ts'
+import { manualFile, palBooklet, regionalManual, selectManualLanguage } from './manualLanguage.ts'
 import palManuals from './palManuals.json' with { type: 'json' }
 import { motionEnabled, slide } from './motion.ts'
 
@@ -50,7 +50,9 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   let sheetMotion: Animation | undefined
   const editions: Record<string, { url: string }> = palManuals
   const pal = info.region === 'eu' ? editions[info.code] : undefined
-  const booklet = pal ? new URL(pal.url).pathname.split('/').pop() : palBooklet(info, info.region, info.language)
+  const base = info.europeanManuals === undefined ? info.code + '.pdf' : manualFile(info.manual)
+  const booklet = info.europeanManuals !== undefined ? regionalManual(info, info.region, info.language)
+    : pal ? new URL(pal.url).pathname.split('/').pop() : palBooklet(info, info.region, info.language)
   let usePal = !!booklet
 
   function magnify(on: boolean) {
@@ -80,7 +82,7 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
 
   function failed(reason: unknown) {
     if (closed || closing) return
-    if (usePal) {
+    if (usePal && base) {
       usePal = false
       version++
       void loading?.destroy()
@@ -88,7 +90,7 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       visiblePage = number = 0
       prev.disabled = next.disabled = zoom.disabled = true
       counter.textContent = ''
-      void openFile(info.code + '.pdf')
+      void openFile(base)
       return
     }
     console.warn('Manual', info.code, reason)
@@ -202,7 +204,9 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       if (!closed && !closing) await show(1)
     } catch (reason) { failed(reason) }
   }
-  void openFile(booklet ?? info.code + '.pdf')
+  const file = booklet ?? base
+  if (file) void openFile(file)
+  else failed(Error('Missing manual link'))
 
   return {
     input,

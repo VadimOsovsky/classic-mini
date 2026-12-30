@@ -558,7 +558,7 @@ async function show(screen: Screen) {
   label.textContent = ''
   prepareAudio()
   try {
-    const { art, games } = await preload(screen)
+    const { art, games } = await preload(screen, screen === 'nes')
     if (label.dataset.state !== screen || menu) return
     menu = new Menu(canvas, art, games, request)
     if (development && preview && params.get('saver') === '1') menu.previewSaver()

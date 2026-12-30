@@ -8,9 +8,9 @@ import subprocess
 import tarfile
 
 if __package__:
-    from . import import_games as stock, mini_usb, nes_pal
+    from . import import_games as stock, mini_usb, nes_database, nes_library, nes_pal
 else:
-    import import_games as stock, mini_usb, nes_pal
+    import import_games as stock, mini_usb, nes_database, nes_library, nes_pal
 
 WEB = stock.LIB / 'web/mini'
 PREFIX = '/classic-mini/mini/'
@@ -55,9 +55,48 @@ def install(model, web=WEB, lib=stock.LIB):
     print(len(manifest), 'covers verified on', model)
 
 
-def read_covers(model, manifest):
+def library_covers(library):
+    # Multiple cards may share artwork. Use stdin instead of hundreds of SSH
+    # arguments, and limit peak memory by fetching a batch at a time.
+    paths = {}
+    for url, (path, digest) in library.covers.items():
+        paths.setdefault(path.lstrip('/'), []).append((url, digest))
+    images = {}
+    names = list(paths)
+    for start in range(0, len(names), 64):
+        batch = names[start:start + 64]
+        data = mini_usb.transfer('nes', 'cd /; tar cf - -T -',
+                                 ('\n'.join(batch) + '\n').encode(), timeout=45)
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as bundle:
+            for item in bundle:
+                if not item.isfile() or item.size > 2**20 or item.name not in paths:
+                    raise ValueError('Invalid NES cover')
+                image = bundle.extractfile(item).read()
+                if not image.startswith(b'\x89PNG\r\n\x1a\n'):
+                    raise ValueError('Not a PNG')
+                for url, digest in paths.pop(item.name):
+                    if digest and stock.sha(image) != digest:
+                        raise ValueError('Unexpected cover checksum ' + url)
+                    images[url] = image
+    if paths:
+        raise ValueError('Missing NES covers')
+    return images
+
+
+def read_covers(model, manifest, games=None):
     # A single SSH connection for the whole carousel. Never extract paths to disk.
-    paths = {cover_source(model, path).lstrip('/'): path for path in manifest}
+    paths = {}
+    for path in manifest:
+        source = cover_source(model, path)
+        if games is not None:
+            code = path.split('/')[-1].split('.')[0].removesuffix('_small')
+            if code not in games or games[code]['hidden']:
+                continue
+            key = 'thumbnail' if path.endswith('_small.png') else 'cover'
+            source = nes_database.source(games[code], key, source, '/covers-eu/' in path)
+        paths[source.lstrip('/')] = path
+    if not paths:
+        return {}
     data = mini_usb.transfer(model, 'cd /; tar cf - ' + ' '.join(paths), timeout=20)
     images = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as bundle:
@@ -78,11 +117,24 @@ class Assets:
     def __init__(self, current, lib=stock.LIB):
         self.current = current
         self.lib = lib
-        self.owner = self.covers = None
+        self.clear()
         self.lock = None
 
     def clear(self):
         self.owner = self.covers = None
+        self.catalogue = self.games = None
+        nes_library.bind(self.lib, None)
+
+    async def refresh(self, owner):
+        games = await asyncio.to_thread(nes_database.read)
+        if (self.lib / 'web/mini/nes/layout.json').exists() and not isinstance(games, nes_library.Library):
+            raise ValueError('Expected games.json v2 on NES Mini')
+        if self.current() != 'nes' or mini_usb.session('nes') != owner[1]:
+            raise RuntimeError('Mini disconnected')
+        if self.catalogue != owner or games != self.games or type(games) != type(self.games):
+            self.clear()
+            self.catalogue, self.games = owner, games
+            nes_library.bind(self.lib, games)
 
     async def get(self, model, path):
         # On MiSTer's Python 3.9 the lock binds to the loop at construction.
@@ -90,14 +142,28 @@ class Assets:
             self.lock = asyncio.Lock()
         async with self.lock:
             owner = model, mini_usb.session(model)
+            layout = self.lib / 'web/mini/nes/layout.json'
+            if model == 'nes' and (path == 'nes/menu.json' or
+                                   (self.catalogue != owner and layout.exists())):
+                await self.refresh(owner)
+            games = self.games if self.catalogue == owner else None
+            if path == 'nes/menu.json':
+                base = (json.loads(layout.read_bytes()) if isinstance(games, nes_library.Library)
+                        else nes_database.menu_data(self.lib))
+                menu = nes_database.visible(base, games)
+                return json.dumps(menu, separators=(',', ':')).encode()
             if self.owner != owner:
-                self.clear()
-                manifest = json.loads((self.lib / f'assets-{model}.json').read_text())
-                if model == 'nes':
-                    manifest.update(nes_pal.collection(self.lib).get('covers', {}))
-                if path not in manifest:
-                    raise KeyError(path)
-                covers = await asyncio.to_thread(read_covers, model, manifest)
+                if isinstance(games, nes_library.Library):
+                    if path not in games.covers:
+                        raise KeyError(path)
+                    covers = await asyncio.to_thread(library_covers, games)
+                else:
+                    manifest = json.loads((self.lib / f'assets-{model}.json').read_text())
+                    if model == 'nes':
+                        manifest.update(nes_pal.collection(self.lib).get('covers', {}))
+                    if path not in manifest:
+                        raise KeyError(path)
+                    covers = await asyncio.to_thread(read_covers, model, manifest, games)
                 if self.current() != model or mini_usb.session(model) != owner[1]:
                     raise RuntimeError('Mini disconnected')
                 self.owner, self.covers = owner, covers
@@ -108,7 +174,8 @@ class Assets:
             return None  # WebSocket handshake
         path = url[len(PREFIX):]
         model = self.current()
-        if model not in stock.MODELS or not path.endswith('.png'):
+        menu = model == 'nes' and path == 'nes/menu.json'
+        if model not in stock.MODELS or not (menu or path.endswith('.png')):
             return HTTPStatus.NOT_FOUND, [], b''
         try:
             data = await self.get(model, path)
@@ -117,4 +184,5 @@ class Assets:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
             print('Classic Mini asset unavailable:', error, flush=True)
             return HTTPStatus.SERVICE_UNAVAILABLE, [], b''
-        return HTTPStatus.OK, [('Content-Type', 'image/png'), ('Cache-Control', 'private, no-store')], data
+        mime = 'application/json' if menu else 'image/png'
+        return HTTPStatus.OK, [('Content-Type', mime), ('Cache-Control', 'private, no-store')], data
