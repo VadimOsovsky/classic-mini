@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import zipfile
@@ -14,6 +15,18 @@ else:
 
 MANIFEST = 'nes-pal.json'
 REGION = 'nes-region'
+COLLECTION = 'nes-extra.json'
+
+
+def extra(code):
+    return bool(re.fullmatch(r'CLV-P-NX[A-Z]{2}E', code))
+
+
+def collection(lib=LIB):
+    path = lib / COLLECTION
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 FOLDER = 'NES PAL'
 EUROPE = {
     'NAAAE': 'Super Mario Bros. (Europe)',
@@ -116,6 +129,8 @@ def select(value, lib=LIB):
 
 
 def enabled(code, lib=LIB):
+    if extra(code):
+        return region(lib) == 'eu' and 'eu' in collection(lib).get('games', {}).get(code, {})
     return (code.startswith('CLV-P-N') and (code[6:] in EUROPE or code[6:] in SHARED)
             and region(lib) == 'eu')
 

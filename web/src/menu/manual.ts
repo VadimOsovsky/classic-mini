@@ -1,7 +1,7 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { assetRoot } from '../connection.ts'
 import type { Menu } from './app.ts'
-import { selectManualLanguage } from './manualLanguage.ts'
+import { palBooklet, selectManualLanguage } from './manualLanguage.ts'
 import palManuals from './palManuals.json' with { type: 'json' }
 import { motionEnabled, slide } from './motion.ts'
 
@@ -50,7 +50,8 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   let sheetMotion: Animation | undefined
   const editions: Record<string, { url: string }> = palManuals
   const pal = info.region === 'eu' ? editions[info.code] : undefined
-  let usePal = !!pal
+  const booklet = pal ? new URL(pal.url).pathname.split('/').pop() : palBooklet(info, info.region, info.language)
+  let usePal = !!booklet
 
   function magnify(on: boolean) {
     stage.classList.toggle('zoom', on)
@@ -201,7 +202,7 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       if (!closed && !closing) await show(1)
     } catch (reason) { failed(reason) }
   }
-  void openFile(pal ? new URL(pal.url).pathname.split('/').pop()! : info.code + '.pdf')
+  void openFile(booklet ?? info.code + '.pdf')
 
   return {
     input,

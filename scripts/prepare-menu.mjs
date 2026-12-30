@@ -114,6 +114,32 @@ for (const model of ['famicom', 'nes']) {
     })
   if (!catalogue.length) throw Error('No games for ' + model)
   writeFileSync(join(dest, 'wallpaper.json'), JSON.stringify(await wallpaper(base, catalogue)))
+  // Only explicitly listed display assets may leave the private collection.
+  const pack = join(root, 'assets/collections/nes-pack')
+  if (model === 'nes' && existsSync(join(pack, 'cards.json'))) {
+    const { cards, booklets } = json(join(pack, 'cards.json'))
+    for (const card of cards) {
+      if (!/^CLV-P-NX[A-Z]{2}E$/.test(card.code) || catalogue.some(g => g.code === card.code))
+        throw Error('Invalid collection card ' + card.code)
+      for (const suffix of ['', '_small']) {
+        const name = card.code + suffix + '.png'
+        copy(join(pack, name), join(dest, 'covers', name))
+      }
+      if (card.europeanCover)
+        copy(join(pack, card.code + '-eu.png'), join(dest, 'covers-eu', card.code + '.png'))
+      copy(join(pack, card.code + '.pdf'), join(output, 'manuals', card.code + '.pdf'))
+      catalogue.push(card)
+    }
+    for (const game of catalogue) {
+      if (!booklets[game.code]) continue
+      for (const file of Object.values(booklets[game.code])) {
+        if (!file.startsWith(game.code + '-') || !/^CLV-P-N[A-Z]{4}-[a-z]{2}-[a-f0-9]{12}\.pdf$/.test(file))
+          throw Error('Invalid manual ' + file)
+        copy(join(pack, file), join(output, 'manuals', file))
+      }
+      game.palBooklets = booklets[game.code]
+    }
+  }
   writeFileSync(join(dest, 'menu.json'), JSON.stringify({
     catalogue, sprites, animations,
     labels: model === 'famicom' ? { ja: japanese, en: translations.en, ru: translations.ru } : translations,

@@ -1,4 +1,13 @@
-import type { Language } from './types.ts'
+import type { Game, Language } from './types.ts'
+import type { Region } from './language.ts'
+
+// Scans come from the connected console's menu. Only accept a local file
+// belonging to this card. Other languages fall back to the English manual.
+export function palBooklet(game: Pick<Game, 'code' | 'palBooklets'>, region: Region, language: Language) {
+  if (region !== 'eu') return
+  const file = game.palBooklets?.[language] ?? game.palBooklets?.en
+  if (file?.startsWith(game.code + '-') && /^CLV-P-N[A-Z]{4}-[a-z]{2}-[a-f0-9]{12}\.pdf$/.test(file)) return file
+}
 
 // Only our language groups are mutually exclusive. Keep artwork and other
 // optional content at the document's default visibility.

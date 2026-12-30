@@ -15,6 +15,10 @@ for (const [model, lang] of [['nes', 'en'], ['famicom', 'ja']]) {
   for (const { code } of catalogue) {
     if (!/^CLV-P-[A-Z0-9]{5}$/.test(code)) throw Error(code)
     const file = join(dest, code + '.pdf')
+    if (code.startsWith('CLV-P-NX')) {
+      if (!existsSync(file)) throw Error('Missing local collection manual ' + code)
+      continue
+    }
     if (!existsSync(file)) jobs.push({ file, url: `https://www.nintendo.co.jp/clv/manuals/${lang}/pdf/${code}.pdf` })
     // The bucket does not allow cross-origin browser reads. Keep each PAL
     // revision next to the stock PDF so the tablet can also read it offline.

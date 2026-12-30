@@ -14,6 +14,7 @@ export const nesLabels = {
 } as const
 
 const europeanTitles: Record<string, string> = {
+  'CLV-P-NXCOE': 'Probotector',
   'CLV-P-NABVE': 'Probotector II - Return of the Evil Forces',
   'CLV-P-NACBE': 'Shadow Warriors',
 }

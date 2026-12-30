@@ -14,6 +14,7 @@ export interface Game {
   saveCount: number
   disk?: boolean
   europeanCover?: boolean
+  palBooklets?: Partial<Record<Language, string>>
   useEuropeanCover?: boolean
   saveMask?: number
   title: string

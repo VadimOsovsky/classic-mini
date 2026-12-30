@@ -105,7 +105,7 @@ export class Menu {
   }
   manual() {
     const game = this.nav.games[this.nav.index]
-    return { code: game.code, title: game.name, region: this.region,
+    return { code: game.code, title: game.name, region: this.region, palBooklets: game.palBooklets,
       language: this.art.language, back: this.art.text('sys_manual_hud_Back') }
   }
 

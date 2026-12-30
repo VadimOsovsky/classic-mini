@@ -8,9 +8,9 @@ import subprocess
 import tarfile
 
 if __package__:
-    from . import import_games as stock, mini_usb
+    from . import import_games as stock, mini_usb, nes_pal
 else:
-    import import_games as stock, mini_usb
+    import import_games as stock, mini_usb, nes_pal
 
 WEB = stock.LIB / 'web/mini'
 PREFIX = '/classic-mini/mini/'
@@ -27,6 +27,9 @@ def sources(model, web=WEB):
 
 def cover_source(model, path):
     match = re.fullmatch(model + r'/(covers|covers-eu)/(CLV-P-[A-Z]{5})(_small)?\.png', path)
+    if match and model == 'nes' and nes_pal.extra(match[2]):
+        suffix = '-eu' if match[1] == 'covers-eu' else ''
+        return f'{mini_usb.EXTRAS}/nes/{match[2]}{suffix}{match[3] or ""}.png'
     if not match or match[2][6:] not in stock.MODELS[model][2]:
         raise ValueError('Unexpected cover path')
     if match[1] == 'covers-eu':
@@ -90,6 +93,8 @@ class Assets:
             if self.owner != owner:
                 self.clear()
                 manifest = json.loads((self.lib / f'assets-{model}.json').read_text())
+                if model == 'nes':
+                    manifest.update(nes_pal.collection(self.lib).get('covers', {}))
                 if path not in manifest:
                     raise KeyError(path)
                 covers = await asyncio.to_thread(read_covers, model, manifest)

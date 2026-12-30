@@ -1,6 +1,22 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { selectManualLanguage } from '../web/src/menu/manualLanguage.ts'
+import { palBooklet, selectManualLanguage } from '../web/src/menu/manualLanguage.ts'
+import { regionalTitle } from '../web/src/menu/language.ts'
+
+test('PAL scans match the card and language, otherwise keep the stock manual', () => {
+  const code = 'CLV-P-NXCOE'
+  const en = code + '-en-123456abcdef.pdf'
+  const de = code + '-de-abcdef123456.pdf'
+  const game = { code, palBooklets: { en, de } }
+  assert.equal(regionalTitle(code, 'eu'), 'Probotector')
+  assert.equal(regionalTitle(code, 'us'), undefined)
+  assert.equal(palBooklet(game, 'us', 'de'), undefined)
+  assert.equal(palBooklet(game, 'eu', 'de'), de)
+  assert.equal(palBooklet(game, 'eu', 'ru'), en)
+  assert.equal(palBooklet({ code, palBooklets: { de } }, 'eu', 'ru'), undefined)
+  assert.equal(palBooklet({ ...game, code: 'CLV-P-NXDAE' }, 'eu', 'en'), undefined)
+  assert.equal(palBooklet({ code, palBooklets: { en: code + '-../x.pdf' } }, 'eu', 'en'), undefined)
+})
 
 function documentLayers(...names: string[]) {
   const groups = new Map(names.map((name, i) => [String(i), { name, visible: i === 0 }]))

@@ -22,6 +22,13 @@ WORLD_SHA = '0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea'
 
 
 def entry(model, code, pal, lib=stock.LIB):
+    if model == 'nes' and nes_pal.extra(code):
+        region = 'eu' if pal else 'us'
+        item = nes_pal.collection(lib).get('games', {}).get(code, {}).get(region)
+        if not item or not re.fullmatch(r'[A-Za-z0-9 .()_-]+', item['label']):
+            raise ValueError('Unknown collection game')
+        name = f"{code} - {item['label']}.nes"
+        return name, f'{EXTRAS}/nes/{code}-{region}.nes', item['sha256']
     if model not in stock.MODELS or not code.startswith('CLV-P-') or code[6:] not in stock.MODELS[model][2]:
         raise ValueError('Unknown Mini game')
     european = pal and code[6:] in nes_pal.EUROPE

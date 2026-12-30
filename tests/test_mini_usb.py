@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 if sys.platform == 'win32':
     sys.modules.setdefault('fcntl', Mock())
 
-from mister import import_games as stock, launcher, migrate_mini, mini_assets, mini_usb
+from mister import import_games as stock, launcher, migrate_mini, mini_assets, mini_usb, nes_pal
 
 
 class PhysicalMedia(unittest.IsolatedAsyncioTestCase):
@@ -47,6 +47,30 @@ class PhysicalMedia(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, 'reconnected'):
                 mini_usb.transfer('nes', 'cat game')
             self.assertIn('= dp-nes;', read.call_args.args[0][-1])
+
+    def test_collection_selects_usb_files_and_separate_pal_slots(self):
+        code = 'CLV-P-NXCOE'
+        usa = dict(label='Contra (USA)', sha256=stock.sha(self.data))
+        pal = dict(label='Probotector (Europe)', sha256=stock.sha(self.data))
+        games = {code: {'us': usa, 'eu': pal}, 'CLV-P-NXMFE': {'us': usa}}
+        with self.assertRaises(ValueError):
+            launcher.resolve('nes', code, lib=self.root)
+        (self.root / nes_pal.COLLECTION).write_text(json.dumps(dict(games=games)))
+        self.assertIn('Contra (USA)', launcher.resolve('nes', code, lib=self.root).name)
+        (self.root / nes_pal.REGION).write_text('eu')
+        self.assertTrue(nes_pal.enabled(code, self.root))
+        self.assertFalse(nes_pal.enabled('CLV-P-NXMFE', self.root))
+        self.assertIn('Probotector (Europe)', launcher.resolve('nes', code, lib=self.root).name)
+        with patch.object(mini_usb, 'transfer', return_value=self.data) as read:
+            mini_usb.read_game('nes', code, True, self.root)
+            self.assertIn('/nes/' + code + '-eu.nes', read.call_args.args[1])
+        for folder, suffix in [('covers', ''), ('covers-eu', '-eu')]:
+            path = mini_assets.cover_source('nes', f'nes/{folder}/{code}.png')
+            self.assertEqual(path, f'/var/lib/classic-mini/nes/{code}{suffix}.png')
+        with self.assertRaises(ValueError):
+            launcher.resolve('famicom', code, lib=self.root)
+        with self.assertRaises(ValueError):
+            mini_assets.cover_source('nes', 'nes/covers/../' + code + '.png')
 
     def test_famicom_disk_and_matching_copies_only(self):
         side = (b'\x01*NINTENDO-HVC*'.ljust(56, b'\0') + b'XX\x02\x00XX').ljust(65536, b'\0')
