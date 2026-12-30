@@ -41,6 +41,13 @@ class PhysicalMedia(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OSError):
                 mini_usb.read_game('nes', self.code, False, self.root)
 
+    def test_write_never_starts_in_a_replacement_namespace(self):
+        with patch.object(mini_usb, 'session', return_value=('42', 123)), \
+                patch.object(mini_usb.subprocess, 'check_output') as start:
+            with self.assertRaises(RuntimeError):
+                mini_usb.transfer('nes', 'cat', b'new settings', owner=('12', 111))
+            start.assert_not_called()
+
     def test_reconnect_invalidates_a_transfer(self):
         with patch.object(mini_usb, 'session', side_effect=[('1', 2), ('3', 4)]), \
                 patch.object(mini_usb.subprocess, 'check_output', return_value=self.data) as read:
@@ -71,6 +78,33 @@ class PhysicalMedia(unittest.IsolatedAsyncioTestCase):
             launcher.resolve('famicom', code, lib=self.root)
         with self.assertRaises(ValueError):
             mini_assets.cover_source('nes', 'nes/covers/../' + code + '.png')
+
+    def test_dendy_uses_the_same_usb_games_and_preserves_japanese_filters(self):
+        codes = ('CLV-P-HAAAJ', 'CLV-P-HAANJ')
+        games = {code: dict(file=f'{code} - Test.{ext}', sha256='unused')
+                 for code, ext in zip(codes, ('nes', 'fds'))}
+        (self.root / 'famicom.json').write_text(json.dumps(games))
+        (self.root / 'boot0.rom').write_bytes(bytes(8192))
+        (self.root / nes_pal.REGION).write_text('eu')
+        paths = [launcher.resolve('famicom', code, self.root, self.root) for code in codes]
+        self.assertEqual(paths[0], mini_usb.RAM / 'famicom' / launcher.WORLD)
+        self.assertEqual(paths[1], mini_usb.FDS_VIEW / games[codes[1]]['file'])
+        jp = [launcher.mgl_for(paths[0], mode, self.root) for mode in ('rf', 'rgb')]
+        nes_pal.select('dendy', self.root, 'famicom')
+        for code, path in zip(codes, paths):
+            self.assertEqual(launcher.resolve('famicom', code, self.root, self.root), path)
+            xml = launcher.mgl_for(path, 'av', self.root)
+            self.assertIn('"System Type" value="Dendy"', xml)
+            self.assertIn('"Analog H-Position" value="+7"', xml)
+            self.assertIn('"Palette" value="NES Classic"', xml)
+            self.assertIn('"Overscan" value="Normal"', xml)
+            self.assertIn('"Savestates to SDCard" value="On"', xml)
+            self.assertEqual('Disk Swap' in xml, path.suffix == '.fds')
+            self.assertNotIn(' Filter"', xml)
+        nes = launcher.mgl_for(mini_usb.RAM / 'nes' / launcher.WORLD, 'rgb', self.root)
+        self.assertIn('"System Type" value="NTSC"', nes)
+        nes_pal.select('jp', self.root, 'famicom')
+        self.assertEqual([launcher.mgl_for(paths[0], mode, self.root) for mode in ('rf', 'rgb')], jp)
 
     def test_famicom_disk_and_matching_copies_only(self):
         side = (b'\x01*NINTENDO-HVC*'.ljust(56, b'\0') + b'XX\x02\x00XX').ljust(65536, b'\0')

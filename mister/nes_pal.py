@@ -17,6 +17,10 @@ else:
 
 MANIFEST = 'nes-pal.json'
 REGION = 'nes-region'
+REGIONS = {
+    'nes': (REGION, 'us', 'eu'),
+    'famicom': ('famicom-region', 'jp', 'dendy'),
+}
 COLLECTION = 'nes-extra.json'
 
 
@@ -110,24 +114,31 @@ def palette_override(slot=PALETTE_SLOT, directory=PALETTE_DIR):
             slot.unlink()
 
 
-def region(lib=LIB):
+def region(lib=LIB, model='nes'):
+    filename, default, alternate = REGIONS[model]
     try:
-        value = (lib / REGION).read_bytes().strip()
+        value = (lib / filename).read_bytes().strip()
     except FileNotFoundError:
-        return 'us'
-    return 'eu' if value == b'eu' else 'us'
+        return default
+    return alternate if value == alternate.encode('ascii') else default
 
 
-def select(value, lib=LIB):
-    if value not in ('us', 'eu'):
-        raise ValueError('Invalid NES region')
+def check_region(value, lib=LIB, model='nes'):
+    _, default, alternate = REGIONS[model]
+    if value not in (default, alternate):
+        raise ValueError('Invalid console region')
     if value == 'eu' and nes_library.current(lib) is None:
         entries = json.loads((lib / MANIFEST).read_text())
         if not isinstance(entries, dict) or not all('CLV-P-' + key in entries for key in EUROPE):
             raise ValueError('Incomplete PAL catalogue')
-    temp = lib / (REGION + '.new')
+
+
+def select(value, lib=LIB, model='nes'):
+    check_region(value, lib, model)
+    filename = REGIONS[model][0]
+    temp = lib / (filename + '.new')
     temp.write_text(value + '\n', encoding='ascii')
-    temp.replace(lib / REGION)
+    temp.replace(lib / filename)
 
 
 def enabled(code, lib=LIB):

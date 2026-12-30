@@ -141,8 +141,12 @@ class PausedInputTests(unittest.TestCase):
 
 class FeedEvents(unittest.IsolatedAsyncioTestCase):
     async def test_only_region_aware_menus_receive_region_events(self):
+        for model, default, alternate in [('nes', 'us', 'eu'), ('famicom', 'jp', 'dendy')]:
+            await self.check_region_events(model, default, alternate)
+
+    async def check_region_events(self, model, default, alternate):
         for suffix in ("", "?region=1"):
-            with self.subTest(suffix=suffix), TemporaryDirectory() as folder:
+            with self.subTest(model=model, suffix=suffix), TemporaryDirectory() as folder:
                 ws = Mock(path="/classic-mini/ws" + suffix, closed=False)
                 messages = []
                 points = Path(folder) / "points"
@@ -152,20 +156,24 @@ class FeedEvents(unittest.IsolatedAsyncioTestCase):
                     messages.append(value)
                     if value.startswith("masks "):
                         if messages.count(value) == 1:
-                            (points.parent / "nes-region").write_text("eu")
+                            (points.parent / (model + "-region")).write_text(alternate)
                             tablet.broadcast(b"region")
                         else:
                             ws.closed = True
 
                 ws.send = send
-                with patch.object(tablet, "current", return_value="nes"), \
+                with patch.object(tablet, "current", return_value=model), \
+                        patch.object(tablet, "SETTINGS", None), \
+                        patch.object(tablet.mini_usb, "session", return_value=('42', 123)), \
+                        patch.object(tablet.mini_usb, "transfer", return_value=b''), \
                         patch.object(tablet.LAUNCH, "mode", return_value="menu"), \
                         patch.object(tablet.slots, "POINTS", points):
                     await asyncio.wait_for(tablet.send_state(ws), 1)
-                expected = ["nes", "point -", "menu", "masks {}", "masks {}"]
+                expected = [model, "point -", "menu", "masks {}", "masks {}"]
                 if suffix:
-                    expected.insert(1, "region us")
-                    expected.insert(-1, "region eu")
+                    expected.insert(1, "region " + default)
+                    expected.insert(2, "settings -")
+                    expected.insert(-1, "region " + alternate)
                 self.assertEqual(messages, expected)
 
     async def test_slow_client_resyncs_instead_of_losing_key_up(self):

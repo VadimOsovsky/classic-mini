@@ -1,6 +1,6 @@
 import type { Art, Game, Language } from './types.ts'
 import { box, entries, help, local } from './home.ts'
-import { displayNames, languageChoices, languageName, nesLabels, type Region } from './language.ts'
+import { displayNames, languageChoices, languageName, regionLabels, regions, type Region } from './language.ts'
 import { Notices } from './notices.ts'
 import { duration, enter, exit, motionEnabled } from './motion.ts'
 
@@ -25,7 +25,7 @@ const titles: Record<string, [string, number]> = {
 }
 const holdTime = 5000
 
-const languageY = { nes: [312, 408], famicom: [264, 360, 456] }
+const languageY = [312, 408]
 
 export class Panel {
   readonly art: Art
@@ -51,15 +51,16 @@ export class Panel {
     this.icon = icon
     this.fallbackTitle = english
     if (icon === 'btn_display') this.index = Math.max(0, video.findIndex(item => item.mode[art.model] === options.display))
-    if (icon === 'btn_language') {
-      this.languages = languageChoices(art.model)
-      if (art.model === 'famicom') this.index = Math.max(0, this.languages.indexOf(art.language))
-    }
+    if (icon === 'btn_language') this.languages = languageChoices(art.model)
     if (icon === 'btn_copyright') this.notices = new Notices(art, games)
   }
 
   get label() {
     return local(this.art, titles[this.icon][0], this.fallbackTitle)
+  }
+
+  private get avOnly() {
+    return this.icon === 'btn_display' && this.options.region === 'dendy'
   }
 
   closed(ms: number) {
@@ -76,6 +77,7 @@ export class Panel {
         elapsed < this.confirmedAt + duration ||
         (this.dialog && ms < (this.dialog.leaving ?? this.dialog.start) + duration)) return
     if (this.icon === 'btn_option' && this.index === settings.length) return 'reset'
+    if (this.avOnly) return 'av'
     return this.art.animation(this.icon === 'btn_display' ? 'cursor_v' : 'cursor_h', elapsed)
   }
 
@@ -99,11 +101,12 @@ export class Panel {
   }
 
   private move(button: string) {
+    if (this.avOnly) return
     const horizontal = this.icon === 'btn_display'
     const step = button === (horizontal ? '←' : '↑') ? -1 : button === (horizontal ? '→' : '↓') ? 1 : 0
     if (!step || (!horizontal && !this.languages && this.icon !== 'btn_option')) return
     this.holding = undefined
-    const count = this.languages ? languageY[this.art.model].length : horizontal ? video.length : settings.length + 1
+    const count = this.languages ? languageY.length : horizontal ? video.length : settings.length + 1
     this.index = (this.index + step + count) % count
     return 'cursor' as const
   }
@@ -133,18 +136,14 @@ export class Panel {
       this.holding = undefined
       return 'close'
     }
+    if (this.avOnly) return
     if (this.notices) return this.notices.input(button)
-    if (this.languages && this.art.model === 'nes' && ['←', '→', 'A'].includes(button)) {
+    if (this.languages && ['←', '→', 'A'].includes(button)) {
       this.repeat = undefined
       if (this.index === 1) return 'region'
       const current = this.languages.indexOf(this.art.language)
       const count = this.languages.length
       this.art.setLanguage(this.languages[(current + (button === '←' ? -1 : 1) + count) % count])
-      return 'click'
-    }
-    if (this.languages && button === 'A') {
-      this.art.setLanguage(this.languages[this.index])
-      if (motionEnabled()) this.confirmedAt = now - this.start
       return 'click'
     }
     if (this.icon === 'btn_display' && button === 'A') {
@@ -178,6 +177,7 @@ export class Panel {
 
   tap(x: number, y: number, extra = 0) {
     if (this.leaving !== undefined) return
+    if (this.avOnly) return y < 110 ? 'B' : undefined
     if (this.dialog && this.dialog.leaving === undefined) {
       y -= extra / 2
       if (y >= 456 && y <= 528 && Math.abs(x - 640) <= 276) {
@@ -201,12 +201,11 @@ export class Panel {
       return 'A'
     }
     if (this.languages) {
-      const nes = this.art.model === 'nes'
-      if (nes ? x < 220 || x > 1060 : x < 376 || x > 856) return
-      const index = languageY[this.art.model].findIndex(row => Math.abs(y - row) <= 36)
+      if (x < 220 || x > 1060) return
+      const index = languageY.findIndex(row => Math.abs(y - row) <= 36)
       if (index < 0) return
       this.index = index
-      return nes ? (x < 840 ? '←' : '→') : 'A'
+      return x < 840 ? '←' : '→'
     }
     if (this.icon === 'btn_option' && x >= 352 && x <= 880) {
       const index = settings.findIndex((_, i) => Math.abs(y - (228 + i * 72)) <= 30)
@@ -229,7 +228,9 @@ export class Panel {
     art.sprite(ctx, 'dialog_line', 73, 102, 1134, 12)
     art.sprite(ctx, icon, 92, 39, 72, 72)
     art.fonts.draw(ctx, 'l', this.label, titles[icon][1], 72, { valign: 'middle', maxWidth: 450 })
-    if (display || icon === 'btn_option' || this.languages) {
+    if (this.avOnly) {
+      this.hints = help(ctx, art, [['B', 'Return', 'Back']], 'sys_option_hud_', 74, 'dark')
+    } else if (display || icon === 'btn_option' || this.languages) {
       const direction = this.languages ? 'direction' : display ? 'direction_lateral' : 'direction_Lengthwise'
       const prefix = this.languages ? 'sys_language_hud_' : 'sys_option_hud_'
       this.hints = help(ctx, art, [[direction, 'Select', 'Select'], ['B', 'Return', 'Back'],
@@ -248,41 +249,31 @@ export class Panel {
     this.art.sprite(ctx, selected ? 'radiobtn_on' : 'radiobtn_off', x - half, y - half, half * 2, half * 2)
   }
 
-  private language(ctx: Context, elapsed: number, choices: readonly Language[]) {
+  private language(ctx: Context, elapsed: number) {
     const { art, index } = this
-    if (art.model === 'nes') {
-      const labels = nesLabels[art.language === 'ja' ? 'en' : art.language]
-      const values = [languageName(art.language), labels[this.options.region === 'eu' ? 3 : 2]]
-      languageY.nes.forEach((y, i) => {
-        if (index === i) {
-          art.sprite(ctx, 'cursor_option', 220, y - 36, 840, 72)
-          art.sprite(ctx, art.animation('cursor_h', elapsed), 172, y - 12, 24, 24)
-        }
-        art.fonts.draw(ctx, 'm', labels[i], 250, y, { valign: 'middle', maxWidth: 350 })
-        art.fonts.draw(ctx, 'm', values[i], 840, y, { ...center, maxWidth: 306 })
-        // Draw each arrow in one pass so fractional scaling cannot expose seams.
-        const row = index === i ? 0 : 9
-        ctx.drawImage(art.optionArrows, 0, row, 5, 9, 642, y - 13, 15, 27)
-        ctx.drawImage(art.optionArrows, 5, row, 5, 9, 1023, y - 13, 15, 27)
-      })
-      return
-    }
-    choices.forEach((language, i) => {
-      const x = 424, y = languageY.famicom[i]
+    const labels = regionLabels(art.model, art.language)
+    const values = [languageName(art.language), labels[this.options.region === regions[art.model][1] ? 3 : 2]]
+    languageY.forEach((y, i) => {
       if (index === i) {
-        art.sprite(ctx, 'cursor_option', x, y - 36, 432, 72)
-        art.sprite(ctx, art.animation('cursor_h', elapsed), x - 48, y - 12, 24, 24)
+        art.sprite(ctx, 'cursor_option', 220, y - 36, 840, 72)
+        art.sprite(ctx, art.animation('cursor_h', elapsed), 172, y - 12, 24, 24)
       }
-      this.radio(ctx, elapsed, language === art.language, x + 36, y)
-      art.fonts.draw(ctx, 'm', languageName(language), x + 96, y, { valign: 'middle', maxWidth: 318 })
+      art.fonts.draw(ctx, 'm', labels[i], 250, y, { valign: 'middle', maxWidth: 350 })
+      art.fonts.draw(ctx, 'm', values[i], 840, y, { ...center, maxWidth: 306 })
+      // Draw each arrow in one pass so fractional scaling cannot expose seams.
+      const row = index === i ? 0 : 9
+      ctx.drawImage(art.optionArrows, 0, row, 5, 9, 642, y - 13, 15, 27)
+      ctx.drawImage(art.optionArrows, 5, row, 5, 9, 1023, y - 13, 15, 27)
     })
   }
 
   private display(ctx: Context, elapsed: number) {
     const { art, index } = this
     const { sprite, fonts } = art
-    for (const [i, { mode, preview, x }] of video.entries()) {
-      if (index === i) {
+    for (const [i, { mode, preview, x: position }] of video.entries()) {
+      if (this.avOnly && preview === 'pixel') continue
+      const x = this.avOnly ? 640 : position
+      if (!this.avOnly && index === i) {
         sprite(ctx, 'cursor_option', x - 180, 216, 360, 360)
         sprite(ctx, art.animation('cursor_v', elapsed), x - 24, 180, 48, 24)
       }
@@ -295,9 +286,9 @@ export class Panel {
       ctx.drawImage(frame, 0, (frame.naturalHeight - 224) / 2, frame.naturalWidth, 224,
         x - 120, 276, 240, 180)
       ctx.restore()
-      const label = displayNames[art.language][preview]
+      const label = this.avOnly ? 'AV' : displayNames[art.language][preview]
       fonts.draw(ctx, 'm', label, x, 493, { ...center, maxWidth: 330 })
-      this.radio(ctx, elapsed, this.options.display === mode[art.model], x, 540)
+      this.radio(ctx, elapsed, this.avOnly || this.options.display === mode[art.model], x, 540)
     }
   }
 
@@ -367,7 +358,7 @@ export class Panel {
     if (!this.notices) ctx.translate(0, extra / 2)
     if (icon === 'btn_display') this.display(ctx, ms - start)
     else if (icon === 'btn_option') this.settings(ctx, ms)
-    else if (this.languages) this.language(ctx, ms - start, this.languages)
+    else if (this.languages) this.language(ctx, ms - start)
     else if (this.notices) this.notices.draw(ctx, ms - start, extra)
     ctx.restore()
   }

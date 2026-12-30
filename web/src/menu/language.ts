@@ -1,6 +1,7 @@
 import type { Language, Model } from './types.ts'
 
-export type Region = 'us' | 'eu'
+export const regions = { nes: ['us', 'eu'], famicom: ['jp', 'dendy'] } as const
+export type Region = typeof regions[Model][number]
 
 export const nesLabels = {
   en: ['Menu language', 'Game region', 'USA', 'Europe'],
@@ -12,6 +13,17 @@ export const nesLabels = {
   pt: ['Idioma do menu', 'Região dos jogos', 'USA', 'Europa'],
   ru: ['Язык меню', 'Регион игр', 'США', 'Европа'],
 } as const
+
+const famicomLabels = {
+  ja: ['メニューの言語', 'ゲームのリージョン', '日本', 'デンディー'],
+  en: ['Menu language', 'Game region', 'Japan', 'Dendy'],
+  ru: ['Язык меню', 'Регион игр', 'Япония', 'Денди'],
+} as const
+
+export function regionLabels(model: Model, language: Language) {
+  if (model === 'famicom') return famicomLabels[language === 'ja' || language === 'ru' ? language : 'en']
+  return nesLabels[language === 'ja' ? 'en' : language]
+}
 
 const europeanTitles: Record<string, string> = {
   'CLV-P-NXCOE': 'Probotector',

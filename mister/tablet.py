@@ -9,11 +9,11 @@ import time
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import mini_assets, mini_usb, nes_pal, slots
+    from . import mini_assets, mini_settings, mini_usb, nes_pal, slots
     from .classic_mini import exit_game
     from .launcher import Launcher
 else:
-    import mini_assets, mini_usb, nes_pal, slots
+    import mini_assets, mini_settings, mini_usb, nes_pal, slots
     from classic_mini import exit_game
     from launcher import Launcher
 
@@ -37,10 +37,13 @@ def current(state=STATE, proc=Path("/proc")):
 
 LAUNCH = Launcher(STATE.with_name("launching"), lambda: current() not in ("nes", "famicom"), exit_game)
 ASSETS = mini_assets.Assets(current)
+SETTINGS = None
 _releases = set()
 
 
 def disconnect(model):
+    global SETTINGS
+    SETTINGS = None
     ASSETS.clear()
     LAUNCH.cancelled = True
     if model == "stopping":
@@ -96,27 +99,73 @@ def enqueue(queue, event):
     queue.put_nowait(event)
 
 
+async def load_settings(model):
+    global SETTINGS
+    if SETTINGS is None or SETTINGS.model != model or not SETTINGS.connected():
+        SETTINGS = mini_settings.Settings(model)
+    await SETTINGS.load(slots.POINTS.parent, LAUNCH)
+
+
+async def change_region(model, region):
+    settings = SETTINGS
+    if settings is None or settings.model != model:
+        return 'settings'
+    async with settings.lock:
+        if current() != model or LAUNCH.task or LAUNCH.saving or LAUNCH.mode() != 'menu':
+            return 'busy'
+        if LAUNCH.point:
+            return 'region-point'
+        try:
+            # A pending swap must finish under its original region.
+            slots.recover()
+            nes_pal.check_region(region, slots.POINTS.parent, model)
+        except (OSError, ValueError):
+            return 'region'
+        # Keep launches and edits on the old slot set until USB confirms the write.
+        LAUNCH.saving = True
+        try:
+            await settings.save({'region': region})
+            if SETTINGS is not settings or current() != model:
+                return 'settings'
+            LAUNCH.select_region(model, region)
+            broadcast(b'region')
+        except mini_settings.ERRORS as error:
+            print('Classic Mini region save failed:', error, flush=True)
+            return 'settings'
+        finally:
+            LAUNCH.saving = False
+
+
+async def change_settings(model, payload, initial, queue):
+    settings = SETTINGS
+    try:
+        if settings is None or settings.model != model or current() != model:
+            raise RuntimeError('Mini not ready')
+        await settings.update(payload, initial)
+    except mini_settings.ERRORS as error:
+        print('Classic Mini settings save failed:', error, flush=True)
+        enqueue(queue, b'settings-failed')
+    else:
+        if SETTINGS is settings:
+            for client in CLIENTS:
+                enqueue(client, b'settings-ok' if client is queue else b'settings')
+
+
 async def receive(ws, queue):
     def failed(reason):
         enqueue(queue, b"error " + reason.encode())
     async for command in ws:
         model = current()
-        if command in ('region nes us', 'region nes eu'):
-            if model != 'nes' or LAUNCH.task or LAUNCH.saving or LAUNCH.mode() != 'menu':
-                failed('busy')
-            elif LAUNCH.point:
-                # The unsaved frame belongs to the ROM still paused on the FPGA.
-                failed('region-point')
-            else:
-                try:
-                    # A pending swap must finish under its original region.
-                    slots.recover()
-                    nes_pal.select(command[-2:], slots.POINTS.parent)
-                except (OSError, ValueError):
-                    failed('region')
-                else:
-                    LAUNCH.registered = None
-                    broadcast(b'region')
+        options = isinstance(command, str) and re.fullmatch(r'(settings|settings-init) (nes|famicom) (.+)', command)
+        if options:
+            # Let an in-flight USB write finish even if the tablet goes to sleep.
+            await asyncio.shield(change_settings(options[2], options[3], options[1] == 'settings-init', queue))
+            continue
+        selection = isinstance(command, str) and re.fullmatch(r'region (nes|famicom) (us|eu|jp|dendy)', command)
+        if selection:
+            reason = 'busy' if model != selection[1] else await asyncio.shield(change_region(*selection.groups()))
+            if reason:
+                failed(reason)
             continue
         flip = isinstance(command, str) and re.fullmatch(
             r'flip famicom (CLV-P-H[A-Z]{3}J) ([1-9][0-9]*) ([AB])', command)
@@ -200,13 +249,24 @@ async def send_state(ws, queue=None):
                 if status != 200:
                     await ws.close(code=1013)
                     return
+            if changed and model in ('nes', 'famicom'):
+                try:
+                    await load_settings(model)
+                except mini_settings.ERRORS as error:
+                    print('Classic Mini settings unavailable:', error, flush=True)
+                if current() != model:
+                    continue
             mode = LAUNCH.mode()
             if changed or now >= due:
                 await ws.send(model)
                 last, due = model, now + 2
-            region_changed = model == 'nes' and (changed or event == b'region')
+            region_changed = model in ('nes', 'famicom') and (changed or event == b'region')
             if region_changed and with_region:
-                await ws.send('region ' + nes_pal.region(slots.POINTS.parent))
+                await ws.send('region ' + nes_pal.region(slots.POINTS.parent, model))
+            if with_region and model in ('nes', 'famicom') and (changed or event.startswith(b'settings')):
+                payload = SETTINGS.payload() if SETTINGS and SETTINGS.model == model else 'error'
+                status = {b'settings-ok': 'ok ', b'settings-failed': 'failed '}.get(event, '')
+                await ws.send('settings ' + status + payload)
             if event.startswith((b"slots ", b"edited ")) and model in ("nes", "famicom"):
                 await ws.send(event.decode("ascii"))
             point = LAUNCH.point if model in ("nes", "famicom") and mode == "menu" else None
@@ -221,7 +281,7 @@ async def send_state(ws, queue=None):
                 if disk or mode.startswith('playing '):
                     await ws.send(disk or 'disk -')
                 last_disk = disk
-            if (changed or region_changed) and model in ("nes", "famicom") and slots.POINTS.is_dir():
+            if region_changed and slots.POINTS.is_dir():
                 try:
                     await ws.send(await asyncio.to_thread(slots.masks, model))
                 except OSError as error:
@@ -260,8 +320,9 @@ async def main():
 
     try:
         slots.recover()
+        LAUNCH.recover_region()
     except (OSError, ValueError) as error:
-        print("Classic Mini slot recovery failed:", repr(error), flush=True)
+        print("Classic Mini slot or region recovery failed:", repr(error), flush=True)
     nes_pal.release_palette()
     async with serve(session, "127.0.0.1", 8196, max_size=256, max_queue=1,
                      process_request=ASSETS.request, open_timeout=65,

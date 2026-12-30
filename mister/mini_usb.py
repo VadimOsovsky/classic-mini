@@ -62,7 +62,7 @@ def session(model):
     return worker, pid
 
 
-def transfer(model, command, data=b'', timeout=5):
+def transfer(model, command, data=b'', timeout=5, *, owner=None):
     # tablet.py has worker threads. Enter setns in a fresh interpreter, never
     # in the server or a preexec_fn of a multithreaded process.
     if __package__:
@@ -72,6 +72,8 @@ def transfer(model, command, data=b'', timeout=5):
     board = stock.MODELS[model][0]
     guard = f'set -e; test "$(cat /etc/clover/boardtype)" = {board}; '
     before = session(model)
+    if owner is not None and before != owner:
+        raise RuntimeError('Mini reconnected before transfer')
     helper = Path(__file__).with_name('usb_net.py')
     args = [sys.executable, '-B', '-S', str(helper), str(before[1]), *mini.SSH, guard + command]
     result = subprocess.check_output(args, input=data, timeout=timeout)

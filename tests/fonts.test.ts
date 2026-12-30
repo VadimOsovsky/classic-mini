@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { Fonts, parseFont } from '../web/src/menu/fonts.ts'
-import { displayNames, languageChoices, languageName } from '../web/src/menu/language.ts'
+import { displayNames, languageChoices, languageName, regionLabels } from '../web/src/menu/language.ts'
 
 test('BMFont uses signed offsets, full Unicode IDs and real space advances', () => {
   const descriptor = Buffer.from([
@@ -77,6 +77,7 @@ test('all factory menu labels and language names render with bitmap glyphs on ea
       const { strings } = JSON.parse(readFileSync(path, 'utf8'))
       const text = Object.values(strings).join('') + languageChoices(model).map(languageName).join('')
         + Object.values(displayNames[lang]).join('')
+        + (model === 'famicom' ? regionLabels(model, lang).join('') + 'AV' : '')
       const fonts = new Fonts({ ...(lang === 'ja' ? native : western), title: game, copyright },
         lang === 'ja' ? western : native)
       const missing = new Set<string>()

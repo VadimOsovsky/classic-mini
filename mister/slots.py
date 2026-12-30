@@ -29,7 +29,11 @@ def _path(model, code, index):
             or not re.fullmatch(r'CLV-P-[A-Z0-9]{5}', code)
             or type(index) is not int or not 0 <= index < 4):
         raise ValueError('Invalid Classic Mini slot')
-    prefix = 'nes-pal' if model == 'nes' and nes_pal.enabled(code, POINTS.parent) else model
+    prefix = model
+    if model == 'nes' and nes_pal.enabled(code, POINTS.parent):
+        prefix = 'nes-pal'
+    elif model == 'famicom' and nes_pal.region(POINTS.parent, model) == 'dendy':
+        prefix = 'famicom-dendy'
     return POINTS / f'{prefix}-{code}-{index}.point'
 
 
@@ -95,7 +99,7 @@ def masks(model):
     result = {}
     with _lock:
         for path in POINTS.glob(model + '-*.point'):
-            match = re.fullmatch(model + r'-(?:pal-)?(CLV-P-[A-Z0-9]{5})-([0-3])\.point', path.name)
+            match = re.fullmatch(model + r'-(?:pal-|dendy-)?(CLV-P-[A-Z0-9]{5})-([0-3])\.point', path.name)
             if not match or path.is_symlink():
                 continue
             code, index = match.groups()

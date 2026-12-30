@@ -49,6 +49,24 @@ class PointSlots(unittest.TestCase):
         self.assertEqual(slots.masks('nes'), 'masks {"CLV-P-NAAAE":1}')
         self.assertEqual(slots.load('nes', point.code, 0, stock), point)
 
+    def test_dendy_points_are_separate_from_existing_japanese_points(self):
+        jp = slots.save(self.point, 0, '-')
+        self.assertTrue((slots.POINTS / f'famicom-{self.code}-0.point').is_file())
+        nes_pal.select('dendy', slots.POINTS.parent, self.model)
+        self.assertEqual(slots.masks(self.model), 'masks {}')
+        self.assertEqual(self.packet(), [None] * 4)
+        with self.assertRaises(ValueError):
+            slots.load(self.model, self.code, 0, jp)
+        other = replace(self.point, seconds=100)
+        revision = slots.save(other, 0, '-')
+        locked = slots.edit('lock', self.model, self.code, 0, revision)[revision][1]
+        self.assertEqual(slots.masks(self.model), 'masks {"CLV-P-HAAAJ":16}')
+        nes_pal.select('jp', slots.POINTS.parent, self.model)
+        self.assertEqual(slots.masks(self.model), 'masks {"CLV-P-HAAAJ":1}')
+        self.assertEqual(slots.load(self.model, self.code, 0, jp), self.point)
+        nes_pal.select('dendy', slots.POINTS.parent, self.model)
+        self.assertEqual(slots.load(self.model, self.code, 0, locked), other)
+
     def test_four_independent_slots_per_game_and_model(self):
         revisions = []
         for index in range(4):

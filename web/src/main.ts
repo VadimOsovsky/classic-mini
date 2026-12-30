@@ -1,6 +1,7 @@
 import { parseKey, parseState, screens, type Screen } from './power.ts'
-import { Menu, type MenuCommand } from './menu/app.ts'
-import type { Region } from './menu/language.ts'
+import { Menu, type MenuCommand, type Settings } from './menu/app.ts'
+import { menuLanguage, regions, type Region } from './menu/language.ts'
+import type { Model } from './menu/types.ts'
 import { openManual } from './menu/manual.ts'
 import { blackOutMs, fadeFromBlack, motionEnabled } from './menu/motion.ts'
 import { music, onSoundChange, prepareAudio, sound, unlock } from './menu/audio.ts'
@@ -42,6 +43,8 @@ let slotsCode: string | undefined
 let masks: Record<string, number> = {}
 let region: Region = 'us'
 let regionTimer: number | undefined
+let settings: Settings | 'missing' | 'error' | undefined
+let pendingSettings = 0
 let editing: { ack: string, click: boolean } | undefined
 type Mode = 'sync' | 'menu' | 'requested' | 'launching' | 'playing'
 let mode: Mode = 'sync'
@@ -190,6 +193,10 @@ function updateMenu(returning = false) {
       screenFade = undefined
     }
   }
+  if (settings === 'error') {
+    settings = undefined
+    showError('Не удалось прочитать настройки Mini')
+  }
 }
 
 function hidePlayingControls() {
@@ -249,7 +256,7 @@ function setMode(next: Mode, code?: string) {
 
 function launchError(reason: string) {
   if (!menu || mode === 'sync') return
-  if (regionTimer !== undefined && ['region', 'region-point', 'busy', 'unavailable'].includes(reason)) {
+  if (regionTimer !== undefined && ['region', 'region-point', 'busy', 'unavailable', 'settings'].includes(reason)) {
     window.clearTimeout(regionTimer)
     regionTimer = undefined
     if (reason === 'unavailable') reason = 'region'
@@ -305,8 +312,9 @@ function launchError(reason: string) {
     // Saving can fail while the core is still running. Leave controls there.
     if (!serviceSlot && reason !== 'suspend' && reason !== 'resume' && reason !== 'disk') return
   } else setMode('menu')
-  clearError()
-  label.textContent = reason === 'unavailable' ? 'Игра недоступна' :
+  showError(reason === 'unavailable' ? 'Игра недоступна' :
+    reason === 'settings' ? 'Не удалось сохранить настройки на Mini' :
+    reason === 'region' && label.dataset.state === 'famicom' ? 'Не удалось сменить регион Famicom на MiSTer' :
     reason === 'region' ? 'Не удалось сменить регион. Проверьте PAL-каталог на MiSTer' :
     reason === 'region-point' ? 'Сначала сохраните временную точку' :
     reason === 'disk' ? 'Не удалось перевернуть дискету' :
@@ -317,7 +325,12 @@ function launchError(reason: string) {
     reason === 'suspend' ? 'Не удалось создать временную точку' :
     reason === 'resume' ? 'Не удалось продолжить игру' :
     reason === 'busy' ? 'MiSTer занят' :
-    reason === 'not-ready' ? 'Консоль не готова' : 'Не удалось запустить игру'
+    reason === 'not-ready' ? 'Консоль не готова' : 'Не удалось запустить игру')
+}
+
+function showError(message: string) {
+  clearError()
+  label.textContent = message
   label.style.cssText = 'position:fixed;bottom:15%;z-index:1;background:#000e;color:#fff;padding:.5em 1em;pointer-events:none'
   label.hidden = false
   errorTimeout = window.setTimeout(clearError, 2000)
@@ -409,6 +422,57 @@ reset.addEventListener('click', () => {
   }
 })
 
+function previewRegionKey(model: 'nes' | 'famicom') {
+  return model === 'nes' ? 'classic-mini.preview.region' : 'classic-mini.preview.famicom.region'
+}
+
+function saveSettings(model: Model) {
+  if (!menu || !settings || settings === 'error' || socket?.readyState !== WebSocket.OPEN) return
+  const next = menu.settings
+  const previous = settings
+  const initial = previous === 'missing'
+  const changes = initial ? next : Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+    JSON.stringify(previous[key as keyof Settings]) !== JSON.stringify(value)))
+  if (!Object.keys(changes).length) return
+  try {
+    socket.send(`${initial ? 'settings-init' : 'settings'} ${model} ${JSON.stringify(changes)}`)
+    settings = next
+    pendingSettings++
+  } catch {
+    showError('Не удалось сохранить настройки на Mini')
+  }
+}
+
+function applySettings(model: Model) {
+  if (settings === 'missing') saveSettings(model)
+  else if (settings && settings !== 'error') menu?.applySettings(settings)
+}
+
+function receiveSettings(model: Model, payload: string) {
+  const failed = payload.startsWith('failed ')
+  if (failed || payload.startsWith('ok ')) {
+    pendingSettings = Math.max(0, pendingSettings - 1)
+    if (failed) showError('Не удалось сохранить настройки на Mini')
+    payload = payload.slice(failed ? 7 : 3)
+  }
+  // An earlier acknowledgement must not undo the next tap on the language arrow.
+  if (pendingSettings) return
+  if (payload === '-') settings = 'missing'
+  else if (payload === 'error') settings = 'error'
+  else {
+    let value: Settings
+    try { value = JSON.parse(payload) } catch { return }
+    if (!value || menuLanguage(model, value.language) !== value.language ||
+      !['rgb', model === 'nes' ? 'av' : 'rf'].includes(value.display) ||
+      !Number.isInteger(value.sort) || value.sort < 0 || value.sort > 5 ||
+      !Array.isArray(value.toggles) || value.toggles.length !== 3 ||
+      !value.toggles.every(v => typeof v === 'boolean')) return
+    settings = value
+  }
+  // Keep the local copy if the initial write failed. Retry on the next change.
+  if (!failed || settings !== 'missing') applySettings(model)
+}
+
 function confirmRegion(next: Region) {
   if (regionTimer !== undefined) {
     window.clearTimeout(regionTimer)
@@ -451,19 +515,22 @@ function request(command: MenuCommand) {
   // Gameplay only allows the separate Reset action and metadata reads.
   if (mode !== 'menu' && !(mode === 'playing' && command.type === 'slots')) return
   const model = label.dataset.state
+  if (model !== 'famicom' && model !== 'nes') return
+  if (command.type === 'settings') return saveSettings(model)
   const code = menu.code
   if (command.type === 'region') {
-    if (model !== 'nes' || regionTimer !== undefined) return
+    if (regionTimer !== undefined) return
     if (suspended) return launchError('region-point')
     if (preview !== null) {
-      try { localStorage.setItem('classic-mini.preview.region', command.region) } catch { /* private tab */ }
+      try { localStorage.setItem(previewRegionKey(model), command.region) } catch { /* private tab */ }
       confirmRegion(command.region)
       sound('click')
       return
     }
     if (socket?.readyState !== WebSocket.OPEN) return launchError('not-ready')
-    regionTimer = window.setTimeout(() => launchError('region'), 4000)
-    try { socket.send('region nes ' + command.region) } catch { launchError('region') }
+    // The Mini write can take up to five seconds, plus a preceding settings change.
+    regionTimer = window.setTimeout(() => launchError('region'), settings ? 11000 : 4000)
+    try { socket.send(`region ${model} ${command.region}`) } catch { launchError('region') }
     return
   }
   if (regionTimer !== undefined && command.type !== 'slots') return
@@ -471,7 +538,6 @@ function request(command: MenuCommand) {
     menu.setSlots([null, null, null, null])
     return
   }
-  if (model !== 'famicom' && model !== 'nes') return
   if (preview !== null) {
     // Let the same preview exercise both directions of the transition.
     if (command.type === 'launch' || command.type === 'resumePoint') {
@@ -540,12 +606,10 @@ function show(screen: Screen) {
   finishReveal()
   clearError()
   label.dataset.state = screen
+  settings = undefined
+  pendingSettings = 0
   window.clearTimeout(regionTimer)
   regionTimer = undefined
-  region = 'us'
-  if (preview === 'nes') {
-    try { if (localStorage.getItem('classic-mini.preview.region') === 'eu') region = 'eu' } catch { /* private tab */ }
-  }
   masks = {}
   menu?.destroy()
   menu = undefined
@@ -567,6 +631,11 @@ function show(screen: Screen) {
     if (label.textContent !== screens[screen]) label.textContent = screens[screen]
     return
   }
+  const [first, second] = regions[screen]
+  region = first
+  if (preview === screen) {
+    try { if (localStorage.getItem(previewRegionKey(screen)) === second) region = second } catch { /* private tab */ }
+  }
   label.textContent = 'Загрузка меню…'
   void loadMenu(screen, attempt)
   prepareAudio()
@@ -577,6 +646,7 @@ async function loadMenu(screen: 'nes' | 'famicom', attempt: number) {
     const { art, games } = await preload(screen)
     if (attempt !== loadAttempt) return
     menu = new Menu(canvas, art, games, request)
+    applySettings(screen)
     if (development && preview && params.get('saver') === '1') menu.previewSaver()
     menu.setRegion(region)
     menu.setMasks(masks)
@@ -604,11 +674,15 @@ async function loadMenu(screen: 'nes' | 'famicom', attempt: number) {
 
 function disconnect() {
   menu?.save()
+  settings = undefined
+  pendingSettings = 0
   setMode('sync')
   // Standby has no Menu instance to stop the audio monitor on pagehide.
   music(false)
   window.clearTimeout(retry)
   window.clearTimeout(watchdog)
+  window.clearTimeout(regionTimer)
+  regionTimer = undefined
   socket?.close()
   socket = undefined
 }
@@ -628,6 +702,9 @@ function connect() {
     if (params.get('playing') === '1') setMode('playing', params.get('game') ?? undefined)
     return
   }
+  // A wakeup can reuse the same menu. Start each socket with Japan in
+  // case a legacy Famicom service sends no region before the first mode.
+  if (region === 'dendy') confirmRegion('jp')
   const ws = new WebSocket(endpoint)
   socket = ws
   function lost() {
@@ -652,8 +729,15 @@ function connect() {
       window.clearTimeout(watchdog)
       watchdog = window.setTimeout(lost, 6500)
     }
-    if (data === 'region us' || data === 'region eu') {
-      if (label.dataset.state === 'nes') confirmRegion(data === 'region eu' ? 'eu' : 'us')
+    if (data.startsWith('settings ')) {
+      if (model === 'nes' || model === 'famicom') receiveSettings(model, data.slice(9))
+      return
+    }
+    if (data.startsWith('region ')) {
+      if (model === 'nes' || model === 'famicom') {
+        const next = regions[model].find(choice => choice === data.slice(7))
+        if (next) confirmRegion(next)
+      }
       return
     }
     if (data.startsWith('disk ')) {

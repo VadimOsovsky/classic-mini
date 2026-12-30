@@ -6,7 +6,7 @@
 
 | Каталог относительно `/media/fat/` | Файлы |
 |---|---|
-| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `nes_pal.py`, `nes_database.py`, `nes_library.py`, `mini_usb.py`, `usb_net.py`, `mini_assets.py`, `migrate_mini.py`, `websockets-13.1-py3-none-any.whl` |
+| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `nes_pal.py`, `nes_database.py`, `nes_library.py`, `mini_usb.py`, `usb_net.py`, `mini_assets.py`, `mini_settings.py`, `migrate_mini.py`, `websockets-13.1-py3-none-any.whl` |
 | `linux/classic-mini/core/` | Отдельная сборка `NES.rbf` с кнопками `MiniPause`, `MiniBlack`, регулировкой аналогового выхода и палитрой NES Classic |
 | `linux/` | [famicom-usb-watch.sh](famicom-usb-watch.sh) |
 | `Scripts/` | [Famicom_USB.sh](Famicom_USB.sh) для ручного управления USB |
@@ -37,9 +37,32 @@ python -m pip download --only-binary=:all: --platform any --implementation py --
 
 Для обновления заставок выполните `yarn prepare:menu`. Скопируйте только файлы `nes/wallpaper.json` и `famicom/wallpaper.json` из `web/public/mini/` в соответствующие папки `/media/fat/linux/classic-mini/web/mini/`. При отсутствии файла меню продолжит работать без заставки.
 
+## Настройки меню
+
+Для обновления перенесите `tablet.py`, `mini_settings.py`, `mini_usb.py`, `nes_pal.py`, `launcher.py` и `slots.py` в папку службы на MiSTer. Выйдите из игры, перезапустите службу и откройте обновлённое меню на том планшете, настройки которого хотите сохранить. Повторите для каждой консоли.
+
+При первом подключении меню в сеансе Mini служба читает по USB файл рядом с `games.json`. На NES путь — `/var/lib/classic-mini/nes/settings.json`, на Famicom — `/var/lib/classic-mini/famicom/settings.json`.
+
+### Пример для Famicom
+
+```json
+{
+  "version": 1,
+  "region": "jp",
+  "display": "rf",
+  "language": "ru",
+  "toggles": [true, false, false],
+  "sort": 1
+}
+```
+
+Для Famicom допустимы регионы `jp` и `dendy`, режимы `rgb` и `rf`. Для NES — `us` и `eu`, `rgb` и `av`. Поле `toggles` задаёт демо, автовыключение и защиту от выгорания в таком порядке. Номера сортировки от 0 до 5 соответствуют порядку переключения по SELECT.
+
+Если файла нет, служба берёт регион из `nes-region` или `famicom-region` на MiSTer и остальные настройки из первого обновлённого меню. Эти файлы региона остаются рабочей копией для запуска игр, выбора слотов и восстановления после перезапуска службы. Изменения настроек записываются через временный файл на Mini и передаются подключённым планшетам. При ошибке чтения проверьте JSON и журнал `/tmp/classic-mini-tablet.log`. Служба не заменяет повреждённый файл. После ручной правки заново подключите Mini.
+
 ## База игр на NES Classic Mini
 
-После перехода на версию 2 единственный каталог NES находится на консоли в `/var/lib/classic-mini/nes/games.json`. MiSTer загружает его по USB и хранит в памяти до отключения. Файл `layout.json` на MiSTer содержит только оформление, анимации и подписи интерфейса. Старые списки и контрольные суммы нужны только для первой миграции. Сохранения и выбранный регион остаются на MiSTer.
+После перехода на версию 2 единственный каталог NES находится на консоли в `/var/lib/classic-mini/nes/games.json`. MiSTer загружает его по USB и хранит в памяти до отключения. Файл `layout.json` на MiSTer содержит только оформление, анимации и подписи интерфейса. Старые списки и контрольные суммы нужны только для первой миграции. Сохранения остаются на MiSTer.
 
 ### Как добавить игру
 
@@ -185,7 +208,7 @@ yarn prepare:manuals
 
 Для NES можно подготовить 24 европейских издания. Список имён и ревизий задан в [nes_pal.py](nes_pal.py). На компьютере из корня проекта выполните `python mister/nes_pal.py <папка-с-ZIP> .import/pal`. Каждый ZIP должен содержать один одноимённый файл NES 2.0 с признаком PAL. Скрипт проверяет размер картриджа и записывает SHA-256 в отдельный список.
 
-При выключенной Mini в MENU скопируйте папку `.import/pal/NES PAL` в `/media/fat/games/NES/Classic Mini/`, затем `.import/pal/nes-pal.json` в `/media/fat/linux/classic-mini/`. Перенесите игры и обложки на Mini по [инструкции выше](#перенос-на-mini). На NES откройте глобус и выберите «Регион игр» → «Европа». Выбор хранится в `linux/classic-mini/nes-region`. Без этого файла действует регион «США», даже если PAL-каталог установлен. Для возврата выберите «США» в том же меню.
+При выключенной Mini в MENU скопируйте папку `.import/pal/NES PAL` в `/media/fat/games/NES/Classic Mini/`, затем `.import/pal/nes-pal.json` в `/media/fat/linux/classic-mini/`. Перенесите игры и обложки на Mini по [инструкции выше](#перенос-на-mini). На NES откройте глобус и выберите «Регион игр» → «Европа». По умолчанию действуют «США», даже если PAL-каталог установлен. Для возврата выберите «США» в том же меню.
 
 | Карточки NES | Источник | Режим |
 |---|---|---|
@@ -211,11 +234,16 @@ MGL задаёт соответствующий регион, `Savestates to SDC
 
 | Режим | Модель | Видеофильтр | Analog H-Position | Overscan | Scale |
 |---|---|---|---|---|---|
-| Пиксельный (`rgb`) | Обе | Off | +8 | Vertical Overscan | Normal |
-| Аналоговый (`rf`) | Famicom | RF | +6 | Normal | Normal |
+| Пиксельный (`rgb`) | NES и Famicom, Япония | Off | +8 | Vertical Overscan | Normal |
+| Аналоговый (`rf`) | Famicom, Япония | RF | +6 | Normal | Normal |
+| AV (`av`) | Famicom, Денди | Dendy Junior MG-02 в ядре | +7 | Normal | Normal |
 | Аналоговый (`av`) | NES, США | Budget TV | +6 | Normal | Normal |
 | Аналоговый (`av`) | NES, Европа (PAL) | Budget TV (британская NES с Mitsumi) | +7 | Normal | Normal |
 | Аналоговый (`av`) | NES, Европа (Final Fantasy и Tecmo Bowl, NTSC) | Budget TV | +10 | Normal | Normal |
+
+На Famicom откройте значок глобуса и выберите **Регион игр → Япония** или **Денди**. По умолчанию используется Япония. В обоих регионах доступны те же игры и инструкции. Для Денди нужна сборка ядра Mini с поддержкой Dendy Junior. Ядро включает AV автоматически. Сохранённый выбор RF или RGB снова действует при возврате к Японии.
+
+Перед сменой региона сохраните временную точку. У Денди четыре отдельные позиции для каждой игры с префиксом `famicom-dendy-`. Японские файлы остаются на месте. Если перезапустить службу во время паузы после сохранения и смены региона, MiSTer возобновит прежнюю игру. Служба восстановит её регион по идентификатору процесса Main, чтобы разделить сохранения.
 
 С учётом [разницы в синхронизации декодеров](../core/README.md#положение-на-аналоговом-телевизоре) изображение в Famicom RF и NES AV для США начинается на четыре пикселя левее, чем в RGB.
 
@@ -255,6 +283,9 @@ MGL задаёт соответствующий регион, `Savestates to SDC
 | `launch MODEL CODE [DISPLAY]` | Запустить игру, например `launch famicom CLV-P-HAAUJ rf` |
 | `reset MODEL CODE` | Приостановить текущую игру как при нажатии Reset. Модель и код должны совпадать с текущей сессией. Для `playing -` передайте `-` вместо кода |
 | `region nes us`, `region nes eu` | Выбрать регион из меню NES, когда нет несохранённой временной точки |
+| `settings-init MODEL JSON` | Однократно перенести язык, видеорежим, переключатели и сортировку. Уже записанные параметры имеют приоритет |
+| `settings MODEL JSON` | Изменить одно или несколько полей из `language`, `display`, `toggles`, `sort`. Для смены региона предусмотрена отдельная команда |
+| `region famicom jp`, `region famicom dendy` | Выбрать регион из меню Famicom при том же условии. В режиме Денди запуск и восстановление используют AV, в том числе по командам старых планшетов |
 | `slots MODEL CODE` | Получить четыре позиции. Запрос доступен и во время игры |
 | `save MODEL CODE INDEX EXPECTED` | Записать временную точку. `EXPECTED` равен `-` для пустой позиции или текущему `ID` для замены |
 | `resume MODEL CODE INDEX ID [DISPLAY]` | Продолжить игру с выбранной сохранённой позиции |
@@ -272,13 +303,15 @@ MGL задаёт соответствующий регион, `Savestates to SDC
 | `launching CODE`, `playing CODE`, `playing -` | Загрузка, игра из каталога или игра без известного службе кода |
 | `key PLAYER CODE VALUE` | Ввод в меню. Игрок 1 или 2, код evdev, `1` при нажатии и `0` при отпускании |
 | `point CODE SECONDS IMAGE`, `point -` | Временная точка либо её отсутствие. `IMAGE` — PNG в Base64 или `-` |
-| `region us`, `region eu` | Регион при подключении к NES и после смены на любом планшете. Сообщения получают только подключения к `/classic-mini/ws?region=1`. На прежнем `/classic-mini/ws` старые приложения продолжают получать модель без дополнительных сообщений региона. |
+| `region us`, `region eu`, `region jp`, `region dendy` | Регион при подключении к NES или Famicom и после смены на любом планшете. Сообщения получают только подключения к `/classic-mini/ws?region=1`. На прежнем `/classic-mini/ws` старые приложения продолжают получать модель без дополнительных сообщений региона. |
+| `settings JSON`, `settings -`, `settings error` | Текущие настройки, запрос первого переноса или ошибка чтения. Доступны при `?region=1` |
+| `settings ok JSON`, `settings failed JSON` | Подтверждение записи или отказ с последними подтверждёнными значениями. При неудаче первого переноса вместо JSON приходит `-` |
 | `masks JSON` | Объект с кодами игр и битовыми масками. Биты 0–3 отмечают обычные записи, 4–7 защищённые |
 | `slots CODE JSON` | Массив из четырёх элементов. Пустая позиция — `null`, занятая содержит `id`, `image` и `seconds`. У защищённой добавлено `locked: true` |
 | `edited CODE OP ID` | Подтверждение `lock`, `move` или `delete` с исходной версией. Обновлённый список сервер рассылает всем клиентам |
-| `error REASON` | Возможные причины — `unavailable`, `not-ready`, `busy`, `failed`, `suspend`, `slots`, `save`, `edit`, `resume`, `full`, `region`, `region-point` |
+| `error REASON` | Возможные причины — `unavailable`, `not-ready`, `busy`, `failed`, `suspend`, `slots`, `save`, `edit`, `resume`, `full`, `region`, `region-point`, `settings` |
 
-При подключении с готовой Mini сервер сначала присылает модель, затем `point` и режим. После записи он рассылает обновлённый список `slots` и `point -`. Во время игры контроллеры управляют ядром, их события в браузер не передаются.
+При подключении с готовой Mini сервер сначала присылает модель, затем регион и настройки для `?region=1`, затем `point` и режим. После записи точки он рассылает обновлённый список `slots` и `point -`. Во время игры контроллеры управляют ядром, их события в браузер не передаются.
 
 ## Проверка и восстановление
 

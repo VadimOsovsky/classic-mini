@@ -113,7 +113,7 @@ test('focus loss stops a held direction and the settings reset countdown', () =>
   assert.equal(panel.input('B', true, 6200), 'close')
 })
 
-test('Famicom language focus wraps independently of the radio selection and B keeps the last confirmation', () => {
+test('Famicom keeps language and console region independent in Japanese, English and Russian', () => {
   const { panel, draw, text, sprites } = scene(2)
   const { art } = panel
   const titles = { ja: '言語', en: 'Languages', ru: 'Язык' }
@@ -124,26 +124,59 @@ test('Famicom language focus wraps independently of the radio selection and B ke
   assert.equal(panel.icon, 'btn_language')
   assert.deepEqual(text[0], ['l', '言語', 168.5, 72])
   assert.deepEqual(text.filter(([size]) => size === 'm'), [
-    ['m', '日本語', 520, 264], ['m', 'English', 520, 360], ['m', 'Русский', 520, 456],
+    ['m', 'メニューの言語', 250, 312], ['m', '日本語', 840, 312],
+    ['m', 'ゲームのリージョン', 250, 408], ['m', '日本', 840, 408],
   ])
   assert.ok(sprites.some(([name]) => name === 'Icon_direction_dark'))
   assert.equal(panel.input('↑', true, 310), 'cursor')
   draw(320)
   assert.equal(art.language, 'ja')
-  assert.deepEqual(sprites.find(([name]) => name === 'radiobtn_on'), ['radiobtn_on', 442, 246, 36, 36])
-  assert.deepEqual(sprites.find(([name]) => name === 'cursor_option'), ['cursor_option', 424, 420, 432, 72])
-  assert.equal(panel.input('A', true, 360), 'click')
+  assert.deepEqual(sprites.find(([name]) => name === 'cursor_option'), ['cursor_option', 220, 372, 840, 72])
+  assert.equal(panel.input('A', true, 330), 'region')
+  assert.equal(panel.options.region, undefined)
+  panel.options.region = 'dendy'
+  draw(340)
+  assert.ok(text.some(([, value]) => value === 'デンディー'))
+  assert.equal(panel.tap(1030, 528, 240), '→')
+  assert.equal(panel.input('→'), 'region')
+  assert.equal(panel.input('↓', true, 350), 'cursor')
+  assert.equal(panel.input('←', true, 360), 'click')
   draw(370)
   assert.equal(art.language, 'ru')
   assert.deepEqual(text[0], ['l', 'Язык', 168.5, 72])
   assert.ok(text.some(([size, value]) => size === 's' && value === 'ОК'))
-  assert.deepEqual(sprites.find(([name]) => name === 'radiobtn_on'), ['radiobtn_on', 442, 438, 36, 36])
-  assert.equal(panel.input('↓', true, 400), 'cursor')
-  assert.equal(panel.index, 0)
+  assert.ok(text.some(([, value]) => value === 'Денди'))
+  assert.equal(panel.tap(650, 312), '←')
+  assert.equal(panel.input('←'), 'click')
+  draw(380)
+  assert.ok(text.some(([, value]) => value === 'Dendy'))
+  assert.equal(panel.input('A'), 'click')
   assert.equal(panel.input('B', true, 430), 'close')
   assert.equal(art.language, 'ru')
   assert.equal(art.model, 'famicom')
-  assert.equal(new Panel(art, [], 2, 700, panel.options).index, 2)
+  assert.equal(panel.options.region, 'dendy')
+  assert.equal(new Panel(art, [], 2, 700, panel.options).index, 0)
+})
+
+test('Dendy shows only the centred AV preview and cannot overwrite either Japanese mode', () => {
+  for (const display of ['rf', 'rgb'] as const) {
+    const { panel, draw, sprites, text } = scene(0)
+    panel.options.display = display
+    panel.options.region = 'dendy'
+    draw(300)
+    assert.deepEqual(sprites.filter(([name]) => name === 'tv_frame'), [['tv_frame', 481, 270, 318, 192]])
+    assert.ok(text.some(([, value, x]) => value === 'AV' && x === 640))
+    assert.ok(sprites.some(([name]) => name === 'radiobtn_on'))
+    assert.ok(!sprites.some(([name]) => name === 'cursor_option' || name === 'radiobtn_off'))
+    for (const x of [448, 640, 832]) assert.equal(panel.tap(x, 360), undefined)
+    for (const key of ['←', '→', 'A']) assert.equal(panel.input(key), undefined)
+    assert.equal(panel.options.display, display)
+    assert.equal(panel.tap(1160, 74), 'B')
+    panel.options.region = 'jp'
+    draw(350)
+    assert.equal(sprites.filter(([name]) => name === 'tv_frame').length, 2)
+    assert.equal(sprites.find(([name]) => name === 'radiobtn_on')?.[1], display === 'rf' ? 430 : 814)
+  }
 })
 
 test('NES switches languages and requests a region change on separate rows', () => {
@@ -278,8 +311,9 @@ test('Famicom panels use real bitmap fonts, localized strings and atlas entries'
         assert.doesNotMatch(value, /^sys_/)
         const font = faces[size as keyof typeof faces]
         for (const char of value) {
-          // The Japanese language name needs the title font's 日 glyph.
-          assert.ok(font.glyphs.has(char) || (char === '日' && faces.title.glyphs.has(char)), size + ' glyph ' + char)
+          // Japanese menu and region captions borrow glyphs across the bundled faces.
+          assert.ok(font.glyphs.has(char) || (top === 2 && Object.values(faces).some(face => face.glyphs.has(char))),
+            size + ' glyph ' + char)
         }
       }
       const { children } = panels.find(n => n.name === names[top])

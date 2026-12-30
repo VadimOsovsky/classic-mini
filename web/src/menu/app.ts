@@ -1,5 +1,5 @@
 import type { Art, Game, Language } from './types.ts'
-import { menuLanguage, regionalTitle, returnToMenu, type Region } from './language.ts'
+import { menuLanguage, regionalTitle, regions, returnToMenu, type Region } from './language.ts'
 import { Navigation, type Action, type Selection } from './navigation.ts'
 import { drawHome, drawPlaying, drawReturnButton, entries, manualHit, pointHit, type Slots, type SuspendPoint } from './home.ts'
 import { pointErasure, slotTarget } from './suspend.ts'
@@ -12,7 +12,9 @@ import { menuLayout } from './layout.ts'
 import { idleDelay, Pictures, Wallpaper } from './wallpaper.ts'
 
 type History = Record<string, { playCount: number, recent: number }>
+export type Settings = { language: Language, display: DisplayMode, toggles: boolean[], sort: number }
 export type MenuCommand = { type: 'manual' } | { type: 'region', region: Region } | { type: 'slots', verifyHold?: boolean } |
+  { type: 'settings' } |
   { type: 'launch' | 'resumePoint' } |
   { type: 'save' | 'resume' | 'lock' | 'delete', slot: number, id: string } |
   { type: 'move', slot: number, id: string, dest: number, other: string }
@@ -41,6 +43,7 @@ export class Menu {
   private hints: ReturnType<typeof drawHome> = []
   private saveTimer?: number
   private storageKey: string
+  private onMini = false
   private originals: Map<string, Game>
 
   constructor(canvas: HTMLCanvasElement, art: Art, games: Game[], request: (command: MenuCommand) => void) {
@@ -87,12 +90,37 @@ export class Menu {
   }
 
   get code() { return this.nav.games[this.nav.index].code }
-  get display() { return this.options.display }
-  get region() { return this.options.region ?? 'us' }
+  get display() { return this.region === 'dendy' ? 'av' : this.options.display }
+  get region() { return this.options.region ?? regions[this.art.model][0] }
+
+  get settings(): Settings {
+    // Dendy forces AV for playback without changing the saved Japanese display mode.
+    const { display, toggles } = this.options
+    return { display, language: this.art.language, toggles: [...toggles], sort: this.nav.sort }
+  }
+
+  applySettings(settings: Settings) {
+    const { display, language, toggles, sort } = settings
+    this.options.display = display
+    this.options.toggles = [...toggles]
+    this.art.setLanguage(language)
+    this.ctx.canvas.lang = this.art.language
+    if (sort !== this.nav.sort) {
+      this.nav.sort = sort
+      this.nav.refreshTitles()
+    }
+    this.lastIdleFrame = undefined
+    if (!this.onMini) {
+      this.onMini = true
+      this.save()
+    }
+  }
 
   setRegion(region: Region) {
-    if (this.art.model !== 'nes' || this.region === region) return
+    if (this.region === region || !regions[this.art.model].some(choice => choice === region)) return
     this.options.region = region
+    // Both Famicom regions use the same Japanese catalogue and instruction booklets.
+    if (this.art.model === 'famicom') return this.setSlots()
     for (const game of this.nav.games) {
       const stock = this.originals.get(game.code)!
       const name = regionalTitle(game.code, region, stock.europeanName)
@@ -198,16 +226,15 @@ export class Menu {
   save = () => {
     window.clearTimeout(this.saveTimer)
     this.saveTimer = undefined
-    const { games, sort, offset } = this.nav
+    const { games, offset } = this.nav
     const history: History = {}
     for (const { code, playCount, recent } of games) {
       if (playCount && recent) history[code] = { playCount, recent }
     }
     try {
       const { cursors } = this.nav.panel
-      const { toggles } = this.options
-      localStorage.setItem(this.storageKey, JSON.stringify({ code: this.code, sort, offset, history,
-        display: this.display, language: this.art.language, toggles, cursors }))
+      localStorage.setItem(this.storageKey, JSON.stringify({ code: this.code, offset, history, cursors,
+        ...(this.onMini ? {} : this.settings) }))
     } catch { /* Keep selection in memory. */ }
   }
 
@@ -420,6 +447,7 @@ export class Menu {
     } else {
       if (nav.focus === 'games' && (action === 'move' || action === 'sort')) {
         this.describe()
+        if (action === 'sort') this.request({ type: 'settings' })
         this.request({ type: 'slots' })
         window.clearTimeout(this.saveTimer)
         this.saveTimer = window.setTimeout(this.save, 350)
@@ -434,11 +462,13 @@ export class Menu {
   private panelEffect(effect: ReturnType<Panel['input']>) {
     if (!effect) return
     if (effect === 'region') {
-      this.request({ type: 'region', region: this.region === 'eu' ? 'us' : 'eu' })
+      const [first, second] = regions[this.art.model]
+      this.request({ type: 'region', region: this.region === first ? second : first })
       return
     }
     if (effect === 'click') {
       this.ctx.canvas.lang = this.art.language
+      this.request({ type: 'settings' })
       this.save()
     }
     if (effect === 'close') {

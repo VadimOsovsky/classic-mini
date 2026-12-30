@@ -125,7 +125,11 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         queue = asyncio.Queue()
         pal = tablet.nes_pal
         with patch.object(tablet, 'LAUNCH', self.service), patch.object(tablet, 'broadcast') as notify, \
+                patch.object(tablet, 'SETTINGS', None), \
+                patch.object(tablet.mini_usb, 'session', return_value=('42', 123)), \
+                patch.object(tablet.mini_usb, 'transfer', return_value=b''), \
                 patch.object(tablet, 'current', return_value='nes') as current:
+            await tablet.load_settings('nes')
             await tablet.receive(message('region nes eu'), queue)
             self.assertEqual(queue.get_nowait(), b'error busy')
             self.exit_game()
@@ -147,6 +151,55 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             current.return_value = 'nes'
             await tablet.receive(message('region nes us'), queue)
             self.assertEqual(pal.region(self.root), 'us')
+
+    async def test_famicom_region_is_independent_and_requires_no_unsaved_point(self):
+        async def message(text):
+            yield text
+
+        queue = asyncio.Queue()
+        pal = tablet.nes_pal
+        (self.root / pal.REGION).write_text('eu')
+        with patch.object(tablet, 'LAUNCH', self.service), patch.object(tablet, 'broadcast') as notify, \
+                patch.object(tablet, 'SETTINGS', None), \
+                patch.object(tablet.mini_usb, 'session', return_value=('42', 123)), \
+                patch.object(tablet.mini_usb, 'transfer', return_value=b''), \
+                patch.object(tablet, 'current', return_value=self.model):
+            await tablet.load_settings(self.model)
+            await tablet.receive(message('region famicom dendy'), queue)
+            self.assertEqual(queue.get_nowait(), b'error busy')
+            self.exit_game()
+            await tablet.receive(message('region famicom eu'), queue)
+            self.assertEqual(queue.get_nowait(), b'error region')
+            self.service.point = self.point
+            await tablet.receive(message('region famicom dendy'), queue)
+            self.assertEqual(queue.get_nowait(), b'error region-point')
+            self.assertEqual(pal.region(self.root, self.model), 'jp')
+            self.service.point = None
+            self.service.registered = (0, slots.save(self.point, 0, '-'))
+            await tablet.receive(message('region famicom dendy'), queue)
+            notify.assert_called_once_with(b'region')
+            self.assertIsNone(self.service.registered)
+            self.assertEqual(pal.region(self.root, self.model), 'dendy')
+            await tablet.receive(message('region famicom jp'), queue)
+            self.assertTrue(queue.empty())
+            self.assertEqual(pal.region(self.root, self.model), 'jp')
+            self.assertEqual(pal.region(self.root), 'eu')
+
+    def test_restart_after_region_change_keeps_loaded_game_in_its_own_slots(self):
+        for original, other in [('jp', 'dendy'), ('dendy', 'jp')]:
+            self.service.paused = self.point
+            self.service.pause_pid = '123'
+            tablet.nes_pal.select(original, self.root, self.model)
+            self.service.select_region(self.model, other)
+            self.service.select_region(self.model, original)
+            self.service.select_region(self.model, other)
+            restart = launcher.Launcher(self.service.guard, lambda: False, self.exit_game)
+            with patch.object(launcher.pause, 'session_pid', return_value='456'):
+                restart.recover_region()
+            self.assertEqual(tablet.nes_pal.region(self.root, self.model), other)
+            restart.recover_region()
+            self.assertEqual(tablet.nes_pal.region(self.root, self.model), original)
+            (self.root / 'famicom-session').unlink()
 
     async def test_screen_reset_matches_current_game_and_uses_hardware_pause(self):
         async def message(text):
@@ -488,6 +541,21 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             self.assertIn('"Palette" value="NES Classic"', xml)
             self.assertEqual('Vertical Overscan' in xml, mode == 'rgb')
             self.assertNotIn('index="3"', xml)
+
+    async def test_dendy_launch_and_resume_use_av_only(self):
+        self.exit_game()
+        tablet.nes_pal.select('dendy', self.root, self.model)
+        revision = slots.save(self.point, 0, '-')
+        with patch.object(launcher, 'resolve', return_value=self.rom), \
+                patch.object(self.service, 'load') as load:
+            for command, point in [(f'launch famicom {self.code}', None),
+                                   (f'resume famicom {self.code} 0 {revision}', self.point)]:
+                for mode in (' av', '', ' rf', ' rgb'):
+                    self.assertIsNone(self.service.request(command + mode, self.model, self.changed, self.failed))
+                    await self.service.task
+                    load.assert_awaited_with(self.rom, point, 'av')
+                    self.assertEqual(self.service.display, 'av')
+        self.failed.assert_not_called()
 
     def test_disk_swap_only_for_fds(self):
         for mode in ('rgb', 'rf'):

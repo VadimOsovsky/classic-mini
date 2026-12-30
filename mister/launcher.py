@@ -179,24 +179,37 @@ def publish(path, text):
     temp.replace(path)
 
 
+def _system(path, lib):
+    # Both consoles can launch the same World ROM, without a code in its name.
+    code = path.name.partition(' - ')[0]
+    if path.parent.name == 'famicom' or code.startswith('CLV-P-H'):
+        return 'Dendy' if nes_pal.region(lib, 'famicom') == 'dendy' else 'NTSC'
+    return 'PAL' if nes_pal.enabled(code, lib) else 'NTSC'
+
+
 def mgl_for(path, display, lib=LIB):
-    pal = nes_pal.enabled(path.name.partition(' - ')[0], lib)
-    return _mgl(path, display, pal, lib)
+    return _mgl(path, display, _system(path, lib), lib)
 
 
-def _mgl(path, display, pal, lib=LIB):
-    composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
+def _mgl(path, display, system, lib=LIB):
+    pal = system == 'PAL'
+    if system == 'Dendy':
+        display = 'av'
     position = '+8' if display == 'rgb' else '+6'
     if display == 'av':
-        if pal:
+        if pal or system == 'Dendy':
             position = '+7'
         elif nes_pal.region(lib) == 'eu':
             # Keep the European catalogue's NTSC games at their previous position.
             position = '+10'
-    options = [
-        ('System Type', 'PAL' if pal else 'NTSC'), ('Savestates to SDCard', 'On'),
-        # Main resolves MGL names against all rows, including hidden ones.
-        ('PAL Video Filter' if pal else 'Composite Filter', 'Off' if pal and display == 'rf' else composite),
+    options = [('System Type', system), ('Savestates to SDCard', 'On')]
+    # The Junior forces AV in hardware. Main would write even a hidden
+    # filter option, overwriting the saved Japanese RF/NTSC selection.
+    if system != 'Dendy':
+        composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
+        options.append(('PAL Video Filter' if pal else 'Composite Filter',
+                        'Off' if pal and display == 'rf' else composite))
+    options += [
         ('Analog H-Position', position),
         ('Palette', 'Custom' if pal and display == 'rgb' else 'NES Classic'),
         ('Scandoubler Fx', 'None'),
@@ -214,11 +227,11 @@ def _mgl(path, display, pal, lib=LIB):
 
 
 async def launch_mgl(path, display='rgb'):
-    pal = nes_pal.enabled(path.name.partition(' - ')[0])
-    mgl = _mgl(path, display, pal)
+    system = _system(path, LIB)
+    mgl = _mgl(path, display, system)
     previous = pause.session_pid()
     text = '**mister.mgl:"' + mgl.replace('"', '^"') + '"'
-    if pal and display == 'rgb':
+    if system == 'PAL' and display == 'rgb':
         # FC3 in an MGL would persist the selection in the user's NES.f3.
         # Main reads the selector before processing the ROM entry.
         with nes_pal.palette_override() as palette:
@@ -340,6 +353,27 @@ class Launcher:
     def held(self):
         return bool(self.paused and self.pause_pid == pause.session_pid())
 
+    def select_region(self, model, region):
+        lib = slots.POINTS.parent
+        if model == 'famicom' and self.held():
+            # A saved game stays on the FPGA while the menu browses another
+            # region. Keep its original region across repeated menu changes.
+            stamp = self.guard.with_name('famicom-session')
+            if not read(stamp).startswith(self.pause_pid + ' '):
+                publish(stamp, f'{self.pause_pid} {nes_pal.region(lib, model)}\n')
+        nes_pal.select(region, lib, model)
+        self.registered = None
+
+    def recover_region(self):
+        # A service restart releases the old game. Its ROM path is identical
+        # in both regions, so match the live Mini core PID before a new save.
+        saved = read(self.guard.with_name('famicom-session')).split()
+        if len(saved) != 2 or saved[1] not in ('jp', 'dendy') or saved[0] != pause.session_pid():
+            return
+        lib = slots.POINTS.parent
+        if nes_pal.region(lib, 'famicom') != saved[1]:
+            nes_pal.select(saved[1], lib, 'famicom')
+
     async def release_pause(self, pid):
         """Best-effort cleanup on disconnect, restart or interrupted Reset."""
         for button, release in (('MiniBlack', pause.set_black), ('MiniPause', pause.set_paused)):
@@ -386,7 +420,7 @@ class Launcher:
             active_code, path = await asyncio.wait_for(identify('famicom'), 2)
             if active_code != code or path.suffix != '.fds' or not ready():
                 return False
-            # MapperFDS keeps the disk ejected for 100 NTSC frames.
+            # MapperFDS waits 2,978,000 CPU cycles (1.66 s NTSC, 1.68 s Dendy).
             self.flip_after = time.monotonic() + 1.7
             await pause.flip_disk(pid)
             self.disk_side = 'B' if side == 'A' else 'A'
@@ -509,10 +543,16 @@ class Launcher:
         if not match:
             return 'unavailable'
         action, console, code, index, expected, display = match.groups()
-        display = display or 'rgb'
         if console != model:
             return 'not-ready'
-        if display not in ('rgb', 'av' if model == 'nes' else 'rf'):
+        try:
+            dendy = model == 'famicom' and nes_pal.region(slots.POINTS.parent, model) == 'dendy'
+        except OSError:
+            return 'unavailable'
+        # Older tablets still send their Japanese preference after another
+        # tablet selects Dendy. Never apply that preference to the Junior.
+        display = 'av' if dendy else (display or 'rgb')
+        if not dendy and display not in ('rgb', 'av' if model == 'nes' else 'rf'):
             return 'unavailable'
         if self.saving or self.task or self.mode() != 'menu':
             return 'busy'
