@@ -1,0 +1,145 @@
+"""Read verified games and artwork over the Mini's private USB network."""
+from contextlib import contextmanager
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+if __package__:
+    from . import import_games as stock, nes_pal
+else:
+    import import_games as stock, nes_pal
+
+
+RAM = Path('/tmp/famicom-usb-bridge/rom')
+EXTRAS = '/var/lib/classic-mini'
+WORLD = 'Super Mario Bros. (World).nes'
+WORLD_SHA = '0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea'
+
+
+def entry(model, code, pal, lib=stock.LIB):
+    if model not in stock.MODELS or not code.startswith('CLV-P-') or code[6:] not in stock.MODELS[model][2]:
+        raise ValueError('Unknown Mini game')
+    european = pal and code[6:] in nes_pal.EUROPE
+    manifest = nes_pal.MANIFEST if european else model + '.json'
+    item = json.loads((lib / manifest).read_text())[code]
+    name = item['file']
+    disk = code[6:] in stock.DISKS
+    ext = 'fds' if disk else 'nes'
+    if not re.fullmatch(code + r' - [a-zA-Z0-9 .()_-]+\.' + ext, name):
+        raise ValueError('Invalid Mini entry')
+    if european:
+        return name, f'{EXTRAS}/nes/{code}.nes', item['sha256']
+    if code in ('CLV-P-NAAAE', 'CLV-P-HAAAJ'):
+        return WORLD, f'{EXTRAS}/{model}/world.nes', WORLD_SHA
+    source = code + ('.qd' if disk else '.nes')
+    return name, f'{stock.GAMES}/{code}/{source}', item['sha256']
+
+
+def session(model):
+    if __package__:
+        from . import classic_mini as mini
+    else:
+        import classic_mini as mini
+    worker, connected = mini.STATE.read_text().split()
+    pid = int(mini.STATE.with_name('network.pid').read_text())
+    if connected != model or not worker.isdecimal() or pid <= 0:
+        raise RuntimeError('Mini not ready')
+    return worker, pid
+
+
+def transfer(model, command, data=b'', timeout=5):
+    # tablet.py has worker threads. Enter setns in a fresh interpreter, never
+    # in the server or a preexec_fn of a multithreaded process.
+    if __package__:
+        from . import classic_mini as mini
+    else:
+        import classic_mini as mini
+    board = stock.MODELS[model][0]
+    guard = f'set -e; test "$(cat /etc/clover/boardtype)" = {board}; '
+    before = session(model)
+    helper = Path(__file__).with_name('usb_net.py')
+    args = [sys.executable, '-B', '-S', str(helper), str(before[1]), *mini.SSH, guard + command]
+    result = subprocess.check_output(args, input=data, timeout=timeout)
+    if session(model) != before:
+        raise RuntimeError('Mini reconnected during transfer')
+    return result
+
+
+def read_game(model, code, pal, lib=stock.LIB):
+    name, source, digest = entry(model, code, pal, lib)
+    raw = transfer(model, f'test "$(wc -c < {source})" -le 1048576 && cat {source}')
+    data = stock.qd_to_fds(raw) if source.endswith('.qd') else stock.cartridge(raw)
+    if stock.sha(data) != digest:
+        raise ValueError(f'Unexpected image for {name}')
+    if pal and code[6:] in nes_pal.SHARED and stock.sha(data[16:]) != nes_pal.SHARED[code[6:]]:
+        raise ValueError('Unexpected multi-region cartridge')
+    return data
+
+
+@contextmanager
+def staged(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out = path.open('xb')
+    try:
+        with out:
+            out.write(data)
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def clean_ram():
+    # Recover only our dedicated tmpfs files after an unclean server exit.
+    for model in stock.MODELS:
+        for path in (RAM / model).glob('*'):
+            if path.name == WORLD or re.fullmatch(r'CLV-P-[A-Z]{5} - .+\.(nes|fds)', path.name):
+                path.unlink()
+
+
+def install_extras(model, games=stock.ROOT.parent, lib=stock.LIB):
+    """Provision World and optional PAL versions without overwriting existing games."""
+    images = {'world.nes': (games / WORLD).read_bytes()}
+    if stock.sha(images['world.nes']) != WORLD_SHA:
+        raise ValueError('Unexpected World version')
+    if model == 'nes' and (lib / nes_pal.MANIFEST).exists():
+        for key in nes_pal.EUROPE:
+            code = 'CLV-P-' + key
+            name, _, digest = entry(model, code, True, lib)
+            data = (games / 'Classic Mini' / nes_pal.FOLDER / name).read_bytes()
+            if stock.sha(stock.cartridge(data)) != digest:
+                raise ValueError(name)
+            images[code + '.nes'] = data
+    upload(model, images)
+    print(f'{len(images)} extra releases verified on Mini')
+
+
+def upload(model, images):
+    if not images or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) for name in images):
+        raise ValueError('Unsafe upload name')
+    sums = ''.join(f'{stock.sha(data)}  {name}\n' for name, data in images.items())
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode='w') as bundle:
+        for name, data in images.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            bundle.addfile(item, io.BytesIO(data))
+    # Extract into private staging. Hard links never replace a different file.
+    command = f"""umask 077
+mkdir -p {EXTRAS}/{model}
+cd {EXTRAS}/{model}
+temp=$(mktemp -d .upload.XXXXXX)
+cd "$temp"
+tar xf -
+printf '%s' '{sums}' | sha256sum -c - >/dev/null
+for file in *; do
+    if test -e "../$file"; then cmp "$file" "../$file"; else ln "$file" "../$file"; fi
+    unlink "$file"
+done
+cd ..
+rmdir "$temp"
+sync"""
+    transfer(model, command, archive.getvalue(), timeout=120)

@@ -24,7 +24,7 @@ module mini_video_tb;
             line = 341*step;
 
             // Start the zero-position test with the RGB correction latched.
-            // AV and RF must be neutral on the very first frame after VS.
+            // Returning to zero must take effect on the first frame after VS.
             setting = 7'd8;
             vs = 1;
             #1 clk = 1; #1 clk = 0;

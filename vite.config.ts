@@ -36,7 +36,7 @@ const legacyReset: Plugin = {
 const pagesFiles: Plugin = {
   name: 'classic-mini-pages-files',
   writeBundle({ dir }) {
-    for (const file of ['fonts', 'manifest.webmanifest', 'power.svg', 'apple-touch-icon.png',
+    for (const file of ['fonts', 'manifest.webmanifest', 'favicon.svg', 'apple-touch-icon.png',
       'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png']) {
       cpSync(join('web/public', file), join(dir!, file), { recursive: true })
     }
@@ -56,7 +56,7 @@ export default defineConfig(({ mode }) => ({
       workbox: {
         cleanupOutdatedCaches: true,
         globPatterns: ['index.html', 'assets/**/*.{js,mjs,css,png,svg}', 'fonts/**/*.woff2',
-          '*.png', 'power.svg', 'manifest.webmanifest', 'registerSW.js'],
+          '*.png', 'favicon.svg', 'manifest.webmanifest', 'registerSW.js'],
       },
     }),
   ],

@@ -9,11 +9,11 @@ import time
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import nes_pal, slots
+    from . import mini_assets, mini_usb, nes_pal, slots
     from .classic_mini import exit_game
     from .launcher import Launcher
 else:
-    import nes_pal, slots
+    import mini_assets, mini_usb, nes_pal, slots
     from classic_mini import exit_game
     from launcher import Launcher
 
@@ -35,11 +35,13 @@ def current(state=STATE, proc=Path("/proc")):
         return "off"
 
 
-LAUNCH = Launcher(STATE.with_name("launching"), lambda: current() in ("off", "stopping"), exit_game)
+LAUNCH = Launcher(STATE.with_name("launching"), lambda: current() not in ("nes", "famicom"), exit_game)
+ASSETS = mini_assets.Assets(current)
 _releases = set()
 
 
 def disconnect(model):
+    ASSETS.clear()
     LAUNCH.cancelled = True
     if model == "stopping":
         # Power will exit the core. Keep the frame still until it does.
@@ -253,9 +255,12 @@ async def main():
         slots.recover()
     except (OSError, ValueError) as error:
         print("Classic Mini slot recovery failed:", repr(error), flush=True)
+    nes_pal.release_palette()
     async with serve(session, "127.0.0.1", 8196, max_size=256, max_queue=1,
+                     process_request=ASSETS.request, open_timeout=65,
                      compression=None, ping_interval=10, ping_timeout=5):
         STATE.parent.mkdir(mode=0o700, exist_ok=True)
+        mini_usb.clean_ram()
         LAUNCH.guard.unlink(missing_ok=True)
         if LAUNCH.marker.exists():
             saved = LAUNCH.marker.read_text().split()

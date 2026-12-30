@@ -28,7 +28,8 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         black = patch.object(launcher.pause, 'set_black')
         self.black = black.start()
         self.addCleanup(black.stop)
-        for change in (patch.object(launcher, 'CORE', self.core),
+        for change in (patch.object(launcher, 'cartridge'),
+                       patch.object(launcher, 'CORE', self.core),
                        patch.object(launcher.pause, 'supported', return_value=True),
                        patch.object(launcher.pause, 'session_pid', return_value='123'),
                        patch.object(slots, 'POINTS', self.root / 'points'),
@@ -475,12 +476,11 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         for model, suffix in [('nes', 'rf'), ('famicom', 'av')]:
             self.assertEqual(self.service.request(
                 f'launch {model} {self.code} {suffix}', model, self.changed, self.failed), 'unavailable')
-        for mode, option in [('rf', 'RF'), ('av', 'Budget TV'), ('rgb', 'Off')]:
+        for mode, option, position in [('rf', 'RF', '0'), ('av', 'Budget TV', '+10'), ('rgb', 'Off', '+8')]:
             xml = launcher.mgl_for(self.rom, mode)
             self.assertIn('"Savestates to SDCard" value="On"', xml)
             self.assertIn('linux/classic-mini/core/NES</rbf>', xml)
             self.assertIn(f'"Composite Filter" value="{option}"', xml)
-            position = '+8' if mode == 'rgb' else '0'
             self.assertIn(f'<option name="Analog H-Position" value="{position}"/>', xml)
             self.assertEqual(xml.count('Analog H-Position'), 1)
             self.assertIn('<option name="Scale" value="Normal"/>', xml)

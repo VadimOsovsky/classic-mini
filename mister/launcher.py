@@ -1,8 +1,8 @@
-"""Launch only locally installed Classic Mini catalogue entries through Zaparoo."""
+"""Launch Classic Mini games through Zaparoo, reading games over USB."""
 import asyncio
+from contextlib import asynccontextmanager
 import ctypes
 import errno
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,14 +12,14 @@ import time
 from xml.sax.saxutils import escape
 
 if __package__:
-    from . import nes_pal, pause, slots, suspend
+    from . import mini_usb, nes_pal, pause, slots, suspend
 else:
-    import nes_pal, pause, slots, suspend
+    import mini_usb, nes_pal, pause, slots, suspend
 
 CORE = Path('/tmp/CORENAME')
 GAMES = Path('/media/fat/games/NES')
 LIB = Path('/media/fat/linux/classic-mini')
-WORLD = 'Super Mario Bros. (World).nes'
+WORLD = mini_usb.WORLD
 LAUNCH_TIMEOUT = 12
 NS_PER_SECOND = 1_000_000_000
 BOOT_SETTLE = .2
@@ -27,34 +27,20 @@ RESTORE_SETTLE = .12
 
 
 def resolve(model, code, games=GAMES, lib=LIB):
-    pattern = {'famicom': r'CLV-P-H[A-Z]{3}J', 'nes': r'CLV-P-N[A-Z]{3}E'}
-    if model not in pattern or not re.fullmatch(pattern[model], code):
-        raise ValueError('Not installed')
-    pal = nes_pal.enabled(code, lib)
-    if code == 'CLV-P-NAAAE' and not pal:
-        return resolve('famicom', 'CLV-P-HAAAJ', games, lib)
-    manifest = model + '.json'
-    folder = 'Famicom' if model == 'famicom' else 'NES'
-    if pal and code[6:] in nes_pal.EUROPE:
-        manifest, folder = nes_pal.MANIFEST, nes_pal.FOLDER
-    entry = json.loads((lib / manifest).read_text())[code]
-    name = entry['file']
-    if not re.fullmatch(code + r' - [a-zA-Z0-9 .()_-]+\.(?:nes|fds)', name):
-        raise ValueError('Invalid entry')
-    path = games / 'Classic Mini' / folder / name
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != entry['sha256']:
-        raise ValueError('File changed after import')
-    if pal and code[6:] in nes_pal.SHARED and hashlib.sha256(data[16:]).hexdigest() != nes_pal.SHARED[code[6:]]:
-        raise ValueError('Unexpected multi-region cartridge')
-    if path.suffix == '.fds' and (games / 'boot0.rom').stat().st_size != 8192:
+    name, _, _ = mini_usb.entry(model, code, nes_pal.enabled(code, lib), lib)
+    if name.endswith('.fds') and (games / 'boot0.rom').stat().st_size != 8192:
         raise ValueError('Missing FDS BIOS')
-    if code == 'CLV-P-HAAAJ':
-        path = games / WORLD
-        world = path.read_bytes()
-        if not world.startswith(b'NES\x1a') or world[16:] != data[16:]:
-            raise ValueError('Unexpected World version')
-    return path
+    return mini_usb.RAM / model / name
+
+
+@asynccontextmanager
+async def cartridge(path, code):
+    model = path.parent.name
+    data = await asyncio.to_thread(mini_usb.read_game, model, code, nes_pal.enabled(code))
+    if resolve(model, code) != path:
+        raise RuntimeError('Mini game changed before launch')
+    with mini_usb.staged(path, data):
+        yield
 
 
 async def rpc_call(method, params=None):
@@ -179,7 +165,7 @@ async def identify(model):
     active = await rpc_call('media.active')
     path = Path((active or {}).get('mediaPath') or '')
     world = 'CLV-P-NAAAE' if model == 'nes' else 'CLV-P-HAAAJ'
-    code = world if path == GAMES / WORLD else path.name.partition(' - ')[0]
+    code = world if path.name == WORLD else path.name.partition(' - ')[0]
     if resolve(model, code) != path or read(CORE) != 'NES':
         raise ValueError('Not a Classic Mini game')
     return code, path
@@ -192,18 +178,22 @@ def publish(path, text):
 
 
 def mgl_for(path, display, lib=LIB):
-    composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
     pal = nes_pal.enabled(path.name.partition(' - ')[0], lib)
-    # The private core has a built-in Classic palette. Do not select a
-    # custom palette file: Main would then change the user's NES.f3.
+    return _mgl(path, display, pal)
+
+
+def _mgl(path, display, pal):
+    composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
+    # HS to first visible dot in CLK_VIDEO clocks: RGB 512, NTSC AV 496,
+    # PAL AV 524. Match RGB +8 (576 clocks) in whole 8-clock NES dots.
+    position = {'rgb': '+8', 'av': '+7' if pal else '+10', 'rf': '0'}[display]
     options = [
         ('System Type', 'PAL' if pal else 'NTSC'), ('Savestates to SDCard', 'On'),
         # Main resolves MGL names against all rows, including hidden ones.
         ('PAL Video Filter' if pal else 'Composite Filter', 'Off' if pal and display == 'rf' else composite),
-        # Pixel Perfect needs the CRT alignment correction. Explicitly
-        # restore neutral position for both CRT Filter profiles.
-        ('Analog H-Position', '+8' if display == 'rgb' else '0'),
-        ('Palette', 'NES Classic'), ('Scandoubler Fx', 'None'),
+        ('Analog H-Position', position),
+        ('Palette', 'Custom' if pal and display == 'rgb' else 'NES Classic'),
+        ('Scandoubler Fx', 'None'),
         ('Overscan', 'Vertical Overscan' if display == 'rgb' else 'Normal'),
         ('Vertical Crop', 'Disabled'),
         ('Scale', 'Normal'),
@@ -218,10 +208,24 @@ def mgl_for(path, display, lib=LIB):
 
 
 async def launch_mgl(path, display='rgb'):
-    mgl = mgl_for(path, display)
+    pal = nes_pal.enabled(path.name.partition(' - ')[0])
+    mgl = _mgl(path, display, pal)
     previous = pause.session_pid()
     text = '**mister.mgl:"' + mgl.replace('"', '^"') + '"'
-    await rpc_call('launch', {'text': text})
+    if pal and display == 'rgb':
+        # FC3 in an MGL would persist the selection in the user's NES.f3.
+        # Main reads the selector before processing the ROM entry.
+        with nes_pal.palette_override() as palette:
+            fd = watch_rom(palette)
+            if fd is None:
+                raise RuntimeError('Cannot monitor PAL palette load')
+            try:
+                await rpc_call('launch', {'text': text})
+                await wait_closed(fd)
+            finally:
+                os.close(fd)
+    else:
+        await rpc_call('launch', {'text': text})
     while True:
         if read(CORE) == 'NES':
             pid = pause.session_pid()
@@ -538,6 +542,12 @@ class Launcher:
         if read(CORE) == 'NES' and await asyncio.wait_for(active_rom(path), 2):
             await asyncio.to_thread(self.exit_game)
 
+    async def load(self, path, point, display):
+        async with cartridge(path, self.pending):
+            if self.stopped():
+                raise RuntimeError('Mini disconnected before launch')
+            await load_game(path, point, display)
+
     async def start(self, path, changed, failed, point, display, direct):
         try:
             if self.stopped():
@@ -557,7 +567,7 @@ class Launcher:
                 self.clock.unfreeze(self.pause_pid)
                 print('Classic Mini continued in place', self.pause_pid, flush=True)
             else:
-                await asyncio.wait_for(load_game(path, point, display), timeout=LAUNCH_TIMEOUT)
+                await asyncio.wait_for(self.load(path, point, display), timeout=LAUNCH_TIMEOUT)
                 pid = pause.session_pid()
                 self.clock.start(pid, self.pending, point.seconds if point else 0)
                 self.disk_pid = self.disk_side = None

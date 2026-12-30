@@ -3,7 +3,7 @@ import { Menu, type MenuCommand } from './menu/app.ts'
 import type { Region } from './menu/language.ts'
 import { openManual } from './menu/manual.ts'
 import { blackOutMs, fadeFromBlack, motionEnabled } from './menu/motion.ts'
-import { music, onSoundChange, prepareAudio, setStandbySound, sound, unlock } from './menu/audio.ts'
+import { music, onSoundChange, prepareAudio, sound, unlock } from './menu/audio.ts'
 import { preload } from './menu/art.ts'
 import { assetRoot, socketUrl } from './connection.ts'
 import { parsePoint, parseSlots, type SuspendPoint } from './menu/suspend.ts'
@@ -11,7 +11,7 @@ import { slotMask } from './menu/slots.ts'
 
 const label = document.querySelector('main')!
 const standby = document.querySelector<HTMLElement>('#standby')!
-const mute = document.querySelector<HTMLButtonElement>('#mute')!
+const speaker = document.querySelector<HTMLButtonElement>('#speaker')!
 const shutdown = new Image(1280, 720)
 shutdown.alt = screens.stopping
 shutdown.crossOrigin = 'anonymous'
@@ -483,11 +483,11 @@ function request(command: MenuCommand) {
   if (command.type === 'lock') sound(masks[code] & (16 << command.slot) ? 'unlock' : 'lock')
 }
 
-onSoundChange(enabled => {
-  mute.dataset.muted = String(!enabled)
-  mute.ariaLabel = enabled ? 'Выключить звук меню' : 'Включить звук меню'
+onSoundChange(ready => {
+  speaker.dataset.ready = String(ready)
+  speaker.ariaLabel = ready ? 'Звук меню включён' : 'Включить звук меню'
 })
-mute.addEventListener('click', () => setStandbySound(mute.dataset.muted === 'true'))
+speaker.addEventListener('click', unlock)
 
 async function show(screen: Screen) {
   if (label.dataset.state === screen) return
@@ -553,6 +553,8 @@ async function show(screen: Screen) {
 function disconnect() {
   menu?.save()
   setMode('sync')
+  // Standby has no Menu instance to stop the audio monitor on pagehide.
+  music(false)
   window.clearTimeout(retry)
   window.clearTimeout(watchdog)
   socket?.close()
@@ -562,6 +564,7 @@ function disconnect() {
 function connect() {
   disconnect()
   if (document.hidden) return
+  if (!standby.hidden) prepareAudio()
   if (preview !== null) {
     setMode('menu')
     void show(development && (preview === 'famicom' || preview === 'nes' || preview === 'stopping' || preview === 'off')
@@ -689,7 +692,14 @@ function connect() {
 document.addEventListener('visibilitychange', connect)
 window.addEventListener('online', connect)
 window.addEventListener('pagehide', disconnect)
-window.addEventListener('pageshow', event => { if (event.persisted) connect() })
+function wakeAudio() {
+  if (mode === 'menu' || !standby.hidden) prepareAudio()
+}
+window.addEventListener('pageshow', event => {
+  if (event.persisted) connect()
+  else wakeAudio()
+})
+window.addEventListener('focus', wakeAudio)
 window.addEventListener('blur', () => {
   cancelGesture()
   menu?.release()
@@ -699,27 +709,20 @@ const buttons: Record<string, string> = {
   KeyZ: 'A', KeyX: 'B', Enter: 'A', Escape: 'B', Backspace: 'B', Space: 'SELECT', KeyS: 'START',
 }
 function keyboard(e: KeyboardEvent) {
+  if (e.type === 'keydown' && !e.repeat) unlock()
   if (!menu || (!manual && mode !== 'menu') || !buttons[e.code]) return
   if (e.type === 'keydown' && (e.metaKey || e.ctrlKey || e.altKey)) return
   e.preventDefault()
   if (e.repeat) return
-  if (e.type === 'keydown') {
-    finishReveal()
-    unlock()
-  }
+  if (e.type === 'keydown') finishReveal()
   input(buttons[e.code], e.type === 'keydown', 3)
 }
 window.addEventListener('keydown', keyboard)
 window.addEventListener('keyup', keyboard)
-// Let the button handle its own gesture. Unlocking before click would
-// turn the first tap on a blocked speaker into a mute command.
-function unlockOnPointer(event: Event) {
-  if (event.target !== mute) unlock()
-}
-window.addEventListener('pointerdown', unlockOnPointer)
-window.addEventListener('pointerup', unlockOnPointer)
-window.addEventListener('touchend', unlockOnPointer, { passive: true })
-window.addEventListener('click', unlockOnPointer)
+window.addEventListener('pointerdown', unlock)
+window.addEventListener('pointerup', unlock)
+window.addEventListener('touchend', unlock, { passive: true })
+window.addEventListener('click', event => { if (event.target !== speaker) unlock() })
 function coords(e: PointerEvent) {
   const rect = canvas.getBoundingClientRect()
   return { x: (e.clientX - rect.left) * 1280 / rect.width,
@@ -774,5 +777,3 @@ canvas.addEventListener('pointerup', e => {
   else if (menu && x >= 0 && x < 1280 && y >= 0 && y < menu.height && target === menu.touchTarget(x, y)) menu.tap(x, y)
 })
 connect()
-// Decode while the Mini is booting. Readiness still comes only from MiSTer.
-if (preview === null) for (const model of ['famicom', 'nes'] as const) void preload(model).catch(console.warn)

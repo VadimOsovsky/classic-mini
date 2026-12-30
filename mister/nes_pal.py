@@ -1,8 +1,10 @@
 """Prepare the optional NES PAL catalogue from regional, headered NES 2.0 ZIPs."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import zipfile
 
 if __package__:
@@ -47,6 +49,50 @@ SHARED = {
     'NAAUE': '002bb62441c1625051555109bce93ff2e2a2badb534a350b6d17ad0d7e7ef023',
     'NAAVE': 'ee8b884dec3b2c5c0b92e4d6aee61d6ee4191ecdcd7cd4c96733bf54ecbed962',
 }
+
+
+# Measured on the FPGA, PAL Budget TV at neutral settings. Each 24-bit RGB
+# triple is the mean of the centre of a flat patch across both PAL line phases.
+PAL_RGB = bytes.fromhex("""
+    6A6A6A 002378 080C99 2D0099 4F0078 62003C 620000 4F1200 2D2A00 083D00 004800 004600 00393C 000000 000000 000000
+    AEAEAE 0C53B4 3238DD 5E21DD 8515B4 9C1770 9C2621 863F00 5E5A00 337100 0C7D00 007B20 006B70 000000 000000 000000
+    FFFFFF 69A8F6 8B90FF B27CFF D471F6 E873C2 E8807B D4963F B2AE1D 8BC21D 69CD3F 56CB7B 56BEC1 525252 000000 000000
+    FFFFFF C7DEFA D3D5FF E2CEFF EFCAFA F6CBE8 F6CFCD EFD8B7 E2E0AB D3E8AB C7ECB7 C0EBCD BFE6E7 B9B9B9 000000 000000
+""")
+PALETTE_SLOT = Path('/media/fat/config/NES.f3')
+PALETTE_DIR = Path('/tmp/famicom-usb-bridge')
+
+
+def release_palette(slot=PALETTE_SLOT, directory=PALETTE_DIR):
+    """Clean up only our own temporary view, including after a service restart."""
+    selector = directory / 'nes-pal.f3'
+    if selector.exists() and slot.exists() and selector.samefile(slot):
+        subprocess.run(['umount', '-l', str(slot)], check=True, timeout=2)
+
+
+@contextmanager
+def palette_override(slot=PALETTE_SLOT, directory=PALETTE_DIR):
+    """Preload Custom before Main opens the ROM, without writing the user's NES.f3."""
+    directory.mkdir(exist_ok=True, parents=True)
+    release_palette(slot, directory)
+    palette = directory / 'nes-pal.pal'
+    selector = directory / 'nes-pal.f3'
+    palette.write_bytes(PAL_RGB)
+    selector.write_bytes(bytes(palette).ljust(1024, b'\0'))
+    # The target must exist. Delete only the empty placeholder we made.
+    placeholder = None
+    if not slot.exists():
+        slot.touch(exist_ok=False)
+        placeholder = slot.stat().st_ino
+    try:
+        subprocess.run(['mount', '--bind', str(selector), str(slot)], check=True, timeout=2)
+        if not selector.samefile(slot):
+            raise OSError('PAL palette selector is not visible')
+        yield palette
+    finally:
+        release_palette(slot, directory)
+        if placeholder is not None and slot.exists() and slot.stat().st_ino == placeholder and not slot.stat().st_size:
+            slot.unlink()
 
 
 def region(lib=LIB):

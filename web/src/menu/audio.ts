@@ -1,12 +1,12 @@
 import { assetRoot } from '../connection.ts'
 
 const names = ['cursor', 'click', 'cancel', 'ng', 'click_game', 'push', 'bounce', 'lock', 'unlock', 'smoke'] as const
+const tracks = ['boot', 'home', ...names]
 export type Effect = typeof names[number]
 const sounds = new Map<string, AudioBuffer>()
 const loading = new Set<string>()
 let audio: AudioContext | undefined
 let primed = false
-let muted = false
 let reportSound: ((enabled: boolean) => void) | undefined
 let intro: AudioBufferSourceNode | undefined
 let loop: AudioBufferSourceNode | undefined
@@ -15,7 +15,12 @@ let playing = false
 let startWithIntro = false
 let bootMissing = false
 let homeAt: number | undefined
-let retryHome: ReturnType<typeof setTimeout> | undefined
+let monitor: ReturnType<typeof setInterval> | undefined
+let resuming: Promise<void> | undefined
+let lastTime: number | undefined
+let stalled = 0
+let retryIn = 1500
+const checkMs = 500
 
 // Return the time until the first note, so the fade starts with the intro.
 // The larger home track may still be decoding when the pads become ready.
@@ -37,11 +42,17 @@ function playMusic(): number {
   }
   startWithIntro = false
   if (song) {
-    loop = audio.createBufferSource()
-    loop.buffer = song
-    loop.loop = true
-    loop.connect(audio.destination)
-    loop.start(homeAt ?? start)
+    const source = audio.createBufferSource()
+    loop = source
+    source.buffer = song
+    source.loop = true
+    source.connect(audio.destination)
+    source.onended = () => {
+      if (loop !== source) return
+      loop = undefined
+      playMusic()
+    }
+    source.start(homeAt ?? start)
   }
   return Math.max(0, (start - audio.currentTime) * 1000)
 }
@@ -56,8 +67,7 @@ function playbackSession() {
   }
 }
 
-async function loadSound(context: AudioContext, name: string, retry = true) {
-  if (name === 'home') clearTimeout(retryHome)
+async function loadSound(context: AudioContext, name: string) {
   loading.add(name)
   try {
     const response = await fetch(assetRoot + 'sounds/' + name + '.wav', {
@@ -68,11 +78,6 @@ async function loadSound(context: AudioContext, name: string, retry = true) {
     sounds.set(name, buffer)
   } catch (error) {
     if (name === 'boot') bootMissing = true
-    if (retry && name === 'home') {
-      retryHome = setTimeout(() => {
-        if (audio === context && !muted) void loadSound(context, name, false)
-      }, 1500)
-    }
     console.warn(name, error)
   } finally {
     loading.delete(name)
@@ -80,13 +85,12 @@ async function loadSound(context: AudioContext, name: string, retry = true) {
   playMusic()
 }
 
-// A tap can come before the local gateway is reachable. Retry only missing
-// files on the next gesture or connection, even if the context already exists.
-export function prepareAudio() {
+function loadAudio() {
   if (typeof AudioContext === 'undefined') return
   if (!audio || audio.state === 'closed') {
+    if (audio) audio.onstatechange = null
+    audio = undefined
     try {
-      playbackSession()
       audio = new AudioContext()
     } catch {
       return
@@ -95,70 +99,135 @@ export function prepareAudio() {
     effects.clear()
     homeAt = undefined
     primed = false
+    resuming = undefined
+    lastTime = undefined
+    stalled = 0
     audio.onstatechange = () => {
+      stalled = 0
       if (audio?.state !== 'running') primed = false
       reportSound?.(soundEnabled())
-      playMusic()
+      if (monitor !== undefined) recoverAudio()
     }
-    reportSound?.(soundEnabled())
   }
-  for (const name of ['boot', 'home', ...names]) {
+  for (const name of tracks) {
     if (!sounds.has(name) && !loading.has(name)) void loadSound(audio, name)
   }
 }
 
+// A blocked autoplay request can stay pending. Gestures and returning to the
+// foreground must be able to resume immediately despite an older request.
+function recoverAudio(wake = false) {
+  if (document.hidden) return 0
+  if (wake || audio?.state !== 'running') playbackSession()
+  if (wake || !audio || audio.state === 'closed') loadAudio()
+  reportSound?.(soundEnabled())
+  const context = audio
+  if (!context) return 0
+  if (context.state === 'running') {
+    if (resuming) stalled = 0
+    resuming = undefined
+    lastTime ??= context.currentTime
+    return playMusic()
+  }
+  primed = false
+  if (!resuming || wake) {
+    const attempt = context.resume()
+    resuming = attempt
+    const done = () => {
+      if (resuming !== attempt) return
+      resuming = undefined
+      reportSound?.(soundEnabled())
+      playMusic()
+    }
+    attempt.then(done, done)
+  }
+  return playMusic()
+}
+
+function checkAudio() {
+  if (document.hidden) return
+  // After sleep the render clock can freeze even in "running", or resume()
+  // can hang. Leave idle contexts and initial autoplay blocks alone.
+  if (audio && playing && lastTime !== undefined) {
+    const running = audio.state === 'running'
+    const frozen = running ? audio.currentTime === lastTime : !!resuming
+    stalled = frozen ? stalled + 1 : 0
+    lastTime = audio.currentTime
+    if (stalled * checkMs >= (running ? 1500 : 3000)) {
+      audio.onstatechange = null
+      void audio.close().catch(console.warn)
+      audio = undefined
+    }
+  }
+  // Retry missing files after gateway outages without refetching healthy tracks.
+  if (audio && sounds.size < tracks.length) {
+    retryIn -= checkMs
+    if (retryIn <= 0) {
+      retryIn = 5000
+      loadAudio()
+    }
+  }
+  recoverAudio()
+}
+
+function stopMonitoring() {
+  clearInterval(monitor)
+  monitor = undefined
+  stalled = 0
+  retryIn = 1500
+  primed = false
+}
+
+export function prepareAudio() {
+  if (document.hidden || typeof AudioContext === 'undefined') return 0
+  monitor ??= setInterval(checkAudio, checkMs)
+  return recoverAudio(true)
+}
+
 // A controller message from the socket cannot grant browser audio permission.
 export function unlock() {
-  if (muted) return
-  prepareAudio()
+  if (document.hidden) return
+  recoverAudio(true)
   if (!audio) return
-  if (audio.state !== 'running') {
-    void audio.resume().then(playMusic).catch(console.warn)
-  }
+  lastTime ??= audio.currentTime
   // Start a silent frame synchronously in the gesture. Waiting for the WAV
   // fetch or resume promise loses the user activation in some WebKit sessions.
   if (!primed) {
-    playbackSession()
     const source = audio.createBufferSource()
     source.buffer = audio.createBuffer(1, 1, audio.sampleRate)
     source.connect(audio.destination)
     source.start()
     primed = audio.state === 'running'
   }
-  playMusic()
 }
 
 function soundEnabled() {
-  return !muted && audio?.state === 'running'
+  return !document.hidden && audio?.state === 'running'
 }
 
 export function onSoundChange(listener: (enabled: boolean) => void) {
-  reportSound = listener
-  listener(soundEnabled())
-}
-
-// Only available in standby, after music(false) has stopped all sources.
-export function setStandbySound(enabled: boolean) {
-  muted = !enabled
-  if (!muted) unlock()
-  reportSound?.(soundEnabled())
+  let previous: boolean | undefined
+  reportSound = enabled => {
+    if (previous !== enabled) listener(enabled)
+    previous = enabled
+  }
+  reportSound(soundEnabled())
 }
 
 export function music(on: boolean, withIntro = false): number {
-  if (on && !playing) startWithIntro = withIntro
+  if (on && playing) return playMusic()
   playing = on
-  if (!on) {
-    startWithIntro = false
-    homeAt = undefined
-    intro?.stop()
-    intro = undefined
-    loop?.stop()
-    loop = undefined
-    for (const source of effects) source.stop()
-    effects.clear()
-    return 0
-  }
-  return playMusic()
+  startWithIntro = on && withIntro
+  if (on) return prepareAudio()
+  stopMonitoring()
+  homeAt = undefined
+  intro?.stop()
+  intro = undefined
+  loop?.stop()
+  loop = undefined
+  for (const source of effects) source.stop()
+  effects.clear()
+  return 0
 }
 
 export function sound(effect: Effect, delayMs = 0) {

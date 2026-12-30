@@ -18,6 +18,12 @@ handle @classicMini {
 	}
 	route {
 		respond @miniPreflight 204
+		@miniMedia path /classic-mini/mini/nes/covers/* /classic-mini/mini/nes/covers-eu/* /classic-mini/mini/famicom/covers/*
+		handle @miniMedia {
+			reverse_proxy 127.0.0.1:8196 {
+				method GET
+			}
+		}
 		handle /classic-mini/ws {
 			reverse_proxy 127.0.0.1:8196 {
 				header_up Host 127.0.0.1:8196

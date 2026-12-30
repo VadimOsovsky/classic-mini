@@ -1,4 +1,4 @@
-"""Copy the stock catalogue from an attached Mini to MiSTer. Run on MiSTer only."""
+"""Index stock games without storing their contents on MiSTer. Run on MiSTer only."""
 import argparse
 import hashlib
 import io
@@ -132,12 +132,11 @@ def read_console(model):
     return files
 
 
-def install(files, root=ROOT, lib=LIB, *, model='famicom'):
+def install(files, lib=LIB, *, model='famicom'):
     _, folder, _ = MODELS[model]
     titles = sources(model)
     if len(files) != 30 or files.keys() != titles.keys():
         raise ValueError(f'Unexpected {folder} stock collection')
-    targets = {}
     manifest = {}
     for name, raw in files.items():
         code, ext = name.rsplit('.', 1)
@@ -147,23 +146,17 @@ def install(files, root=ROOT, lib=LIB, *, model='famicom'):
         except ValueError as error:
             raise ValueError(f'{name}: {error}') from error
         output = code + ' - ' + titles[name] + ('.fds' if disk else '.nes')
-        targets[root / folder / output] = data
-        # Unchanged cartridge files are already byte-for-byte copies.
-        if raw != data:
-            targets[lib / 'originals' / model / name] = raw
         manifest[code] = dict(file=output, source=name, original=sha(raw), sha256=sha(data))
-    targets[lib / f'{model}.json'] = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
-    for file, data in targets.items():
-        if file.exists() and file.read_bytes() != data:
-            raise FileExistsError(file)
-    for file, data in targets.items():
-        file.parent.mkdir(parents=True, exist_ok=True)
-        if not file.exists():
-            with file.open('xb') as out:
-                out.write(data)
-        if sha(file.read_bytes()) != sha(data):
-            raise IOError(file)
-    print(f'{len(manifest)} games verified, {len(targets) - 31} original containers preserved')
+    path = lib / f'{model}.json'
+    data = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
+    lib.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_bytes() != data:
+            raise FileExistsError(path)
+    else:
+        with path.open('xb') as out:
+            out.write(data)
+    print(f'{len(manifest)} games verified on {folder}')
 
 
 if __name__ == '__main__':

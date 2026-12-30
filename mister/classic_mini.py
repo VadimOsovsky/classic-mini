@@ -17,6 +17,11 @@ import time
 from shlex import quote
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .usb_net import CLONE_NEWNET, enter_usb
+else:
+    from usb_net import CLONE_NEWNET, enter_usb
+
 
 def stamp(message):
     print(f"[{time.monotonic():.3f}] {message}", flush=True)
@@ -383,7 +388,6 @@ class Power:
 
 # Only the RNDIS transport and its SSH clients enter the USB network.
 # The event loop retains MiSTer's localhost for Power and the future PWA.
-CLONE_NEWNET = 0x40000000
 SSH = ["ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes",
        "-o", "ConnectTimeout=2", "-o", "ServerAliveInterval=2",
        "-o", "ServerAliveCountMax=2", "-o", "StrictHostKeyChecking=no",
@@ -444,14 +448,6 @@ def publish(model):
     pending.replace(STATE)
     notify_tablet("state")
     stamp("Classic Mini state: " + model)
-
-
-def enter_usb(pid):
-    # Executed only in the single-threaded supervisor's fork, before exec(ssh).
-    with open(f"/proc/{pid}/ns/net", "rb", buffering=0) as namespace:
-        libc = c.CDLL(None, use_errno=True)
-        if libc.setns(namespace.fileno(), CLONE_NEWNET):
-            raise OSError(c.get_errno(), "Cannot join USB network")
 
 
 def stop_process(process):

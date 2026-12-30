@@ -103,7 +103,7 @@ async function open(query: string) {
   })
   const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, devicePixelRatio: 2 })
   const standby = { hidden: true }
-  const mute = Object.assign(new EventTarget(), {
+  const speaker = Object.assign(new EventTarget(), {
     dataset: {} as Record<string, string>, ariaLabel: '',
     click() { this.dispatchEvent(new Event('click')) },
   })
@@ -140,7 +140,7 @@ async function open(query: string) {
     document: Object.assign(new EventTarget(), {
       baseURI: 'http://example.test/', hidden: false,
       querySelector: (tag: string) => tag === 'canvas' ? canvas : tag === 'dialog' ? dialog :
-        tag === '#blackout' ? blackout : tag === '#standby' ? standby : tag === '#mute' ? mute :
+        tag === '#blackout' ? blackout : tag === '#standby' ? standby : tag === '#speaker' ? speaker :
         tag === '#reset' ? reset : tag === '#disk' ? disk : label,
       createElement: () => ({ style: { setProperty() {} } }),
     }),
@@ -150,7 +150,7 @@ async function open(query: string) {
     localStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
   })
   await import('../web/src/main.ts?' + query)
-  return { canvas, label, window, dialog, reset, disk, standby, mute, blackout, fades, tick: (ms: number) => frame?.(ms) }
+  return { canvas, label, window, dialog, reset, disk, standby, speaker, blackout, fades, tick: (ms: number) => frame?.(ms) }
 }
 
 test('disk control follows the active session and flips only on acknowledgement', async t => {
@@ -1610,6 +1610,7 @@ test('touch input follows the visible menu and cancels across resize', async t =
 })
 
 test('standby sound and menu playback across power cycles and Reset', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const active = new Set<object>()
   const starts: { when: number, loop: boolean, name: string }[] = []
   let context!: AudioContext
@@ -1618,6 +1619,11 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
     state = 'running'
     onstatechange?: () => void
     constructor() { context = this }
+    async close() {
+      this.state = 'closed'
+      active.clear()
+      this.onstatechange?.()
+    }
     async resume() {
       await Promise.resolve()
       this.state = 'running'
@@ -1662,7 +1668,7 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
     globalThis.fetch = originalFetch
     Reflect.deleteProperty(globalThis, 'AudioContext')
   })
-  const { window, fades, canvas, tick, standby, mute } = await open('audio')
+  const { window, fades, canvas, tick, standby, speaker } = await open('audio')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
   await t.test('touch before Wi-Fi connects retries the missing track without duplicating loads', async t => {
     const warning = t.mock.method(console, 'warn', () => {})
@@ -1677,7 +1683,7 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   const ws = sockets.at(-1)!
   ws.receive('off')
   assert.equal(standby.hidden, false)
-  assert.equal(mute.dataset.muted, 'false')
+  assert.equal(speaker.dataset.ready, 'true')
   ws.receive('connecting')
   assert.equal(requests.get('home'), 2)
   assert.equal(requests.get('boot'), 1)
@@ -1772,6 +1778,91 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   sockets.at(-1)!.receive('menu')
   assert.deepEqual(starts.slice(played).map(s => s.name), ['home'])
 
+  await t.test('return from sleep retries after a failed tap without replaying the intro', async child => {
+    const before = starts.length
+    const resume = child.mock.method(context, 'resume', async () => { throw Error('busy') })
+    Object.assign(document, { hidden: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    context.state = 'interrupted'
+    context.onstatechange!()
+    t.mock.timers.tick(5000)
+    assert.equal(resume.mock.calls.length, 0)
+    assert.equal(active.size, 0)
+
+    Object.assign(document, { hidden: false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    const live = sockets.at(-1)!
+    live.receive('famicom')
+    live.receive('menu')
+    await Promise.resolve()
+    assert.ok(resume.mock.calls.length > 0)
+    window.dispatchEvent(new Event('touchend'))
+    await Promise.resolve()
+    assert.equal(active.size, 0)
+    resume.mock.restore()
+    t.mock.timers.tick(500)
+    await Promise.resolve()
+    assert.deepEqual(starts.slice(before).map(s => s.name), ['home'])
+    assert.equal(active.size, 1)
+  })
+
+  await t.test('focus and pageshow immediately recover a suspension missed by statechange', async () => {
+    const before = starts.length
+    for (const event of ['focus', 'pageshow']) {
+      context.state = 'suspended'
+      window.dispatchEvent(new Event(event))
+      await Promise.resolve()
+      assert.equal(context.state, 'running')
+    }
+    assert.equal(starts.length, before)
+  })
+
+  await t.test('a stuck render clock is replaced without downloading or layering music', async () => {
+    const frozen = context
+    const before = starts.length
+    for (let i = 0; i < 4; i++) {
+      context.currentTime += 0.5
+      t.mock.timers.tick(500)
+    }
+    assert.equal(context, frozen)
+    t.mock.timers.tick(1500)
+    assert.notEqual(context, frozen)
+    assert.equal(frozen.state, 'closed')
+    assert.deepEqual(starts.slice(before).map(s => s.name), ['home'])
+    assert.equal(active.size, 1)
+    assert.equal(requests.get('home'), 2)
+  })
+
+  await t.test('a pending automatic resume does not swallow the next gesture', async child => {
+    const before = starts.length
+    const resume = child.mock.method(context, 'resume', () => new Promise(() => {}), { times: 1 })
+    context.state = 'suspended'
+    context.onstatechange!()
+    t.mock.timers.tick(1000)
+    assert.equal(resume.mock.calls.length, 1)
+    window.dispatchEvent(new Event('pointerup'))
+    await Promise.resolve()
+    assert.equal(context.state, 'running')
+    assert.equal(starts.length, before)
+  })
+
+  await t.test('a hung resume after a tap cannot keep the menu silent or start a late duplicate', async child => {
+    const stuck = context
+    const before = starts.length
+    const pending = Promise.withResolvers<void>()
+    const resume = child.mock.method(stuck, 'resume', () => pending.promise)
+    stuck.state = 'interrupted'
+    window.dispatchEvent(new Event('touchend'))
+    t.mock.timers.tick(3000)
+    assert.equal(resume.mock.calls.length, 1)
+    assert.equal(stuck.state, 'closed')
+    assert.notEqual(context, stuck)
+    pending.resolve()
+    await Promise.resolve()
+    assert.deepEqual(starts.slice(before).map(s => s.name), ['home'])
+    assert.equal(active.size, 1)
+  })
+
   await t.test('a touch restores interrupted tablet audio without starting a second loop', async () => {
     const count = starts.length
     const frames = silentFrames
@@ -1785,37 +1876,44 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
     assert.equal(requests.get('home'), 2)
   })
 
-  await t.test('a blocked speaker unlocks silently and explicit mute survives taps and Reset', async () => {
+  await t.test('the standby speaker only unlocks audio, even after repeated taps', async child => {
     const live = sockets.at(-1)!
     live.receive('off')
+    const before = starts.length
+    // Autoplay stays blocked until a real click makes a fresh request.
+    child.mock.method(context, 'resume', () => new Promise(() => {}), { times: 1 })
     context.state = 'suspended'
     context.onstatechange!()
-    assert.equal(mute.dataset.muted, 'true')
-    assert.equal(mute.ariaLabel, 'Включить звук меню')
-    mute.click()
+    assert.equal(speaker.dataset.ready, 'false')
+    assert.equal(speaker.ariaLabel, 'Включить звук меню')
+    speaker.click()
     await Promise.resolve()
-    assert.equal(mute.dataset.muted, 'false')
-    assert.equal(mute.ariaLabel, 'Выключить звук меню')
+    assert.equal(speaker.dataset.ready, 'true')
+    speaker.click()
+    assert.equal(speaker.dataset.ready, 'true')
+    assert.equal(speaker.ariaLabel, 'Звук меню включён')
     assert.equal(active.size, 0)
-    const before = starts.length
-    mute.click()
-    assert.equal(mute.dataset.muted, 'true')
-    window.dispatchEvent(new Event('pointerdown'))
-    live.receive('famicom')
-    live.receive('menu')
+
+    // A second click must leave automatic recovery armed in standby.
+    context.state = 'interrupted'
+    t.mock.timers.tick(500)
     await Promise.resolve()
-    press(live, 705)
-    live.receive('playing -')
-    live.receive('menu')
+    assert.equal(context.state, 'running')
+    assert.equal(speaker.dataset.ready, 'true')
     assert.equal(starts.length, before)
-    live.receive('off')
-    assert.equal(mute.dataset.muted, 'true')
-    mute.click()
-    assert.equal(active.size, 0)
     live.receive('famicom')
     live.receive('menu')
     await Promise.resolve()
     assert.deepEqual(starts.slice(before).map(s => s.name), ['boot', 'home'])
+    press(live, 705)
+    assert.equal(starts.at(-1)?.name, 'cursor')
+    live.receive('off')
+    assert.equal(active.size, 0)
+    assert.equal(speaker.dataset.ready, 'true')
+    live.receive('famicom')
+    live.receive('menu')
+    await Promise.resolve()
+    assert.deepEqual(starts.slice(before).map(s => s.name), ['boot', 'home', 'cursor', 'boot', 'home'])
   })
 
   await t.test('save clicks once on dispatch, including after a verified overwrite hold', () => {

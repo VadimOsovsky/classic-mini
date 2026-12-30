@@ -11,7 +11,7 @@ test('Pages installs and precaches the Classic Mini app in its own scope', () =>
   assert.equal(manifest.display, 'standalone')
   assert.match(read('index.html'), /\/classic-mini\/registerSW\.js/)
   assert.match(read('registerSW.js'), /\/classic-mini\/sw\.js/)
-  for (const file of ['index.html', 'registerSW.js', 'manifest.webmanifest',
+  for (const file of ['index.html', 'registerSW.js', 'manifest.webmanifest', 'favicon.svg',
     'fonts/inter/medium.woff2', 'fonts/mplus2/medium.woff2']) assert.ok(worker.includes(file), file)
   for (const icon of [...manifest.icons, { src: 'apple-touch-icon.png', sizes: '180x180' }]) {
     const png = readFileSync('dist/' + icon.src)

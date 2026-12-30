@@ -6,7 +6,7 @@
 
 | Каталог относительно `/media/fat/` | Файлы |
 |---|---|
-| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `nes_pal.py`, `websockets-13.1-py3-none-any.whl` |
+| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `nes_pal.py`, `mini_usb.py`, `usb_net.py`, `mini_assets.py`, `migrate_mini.py`, `websockets-13.1-py3-none-any.whl` |
 | `linux/classic-mini/core/` | Отдельная сборка `NES.rbf` с кнопками `MiniPause`, `MiniBlack`, регулировкой аналогового выхода и палитрой NES Classic |
 | `linux/` | [famicom-usb-watch.sh](famicom-usb-watch.sh) |
 | `Scripts/` | [Famicom_USB.sh](Famicom_USB.sh) для ручного управления USB |
@@ -29,7 +29,7 @@ python -m pip download --only-binary=:all: --platform any --implementation py --
 
 Для [Classic Mini](https://vadimosovsky.github.io/classic-mini/) используется локальный HTTPS-сайт Playroom на MiSTer. Служба `tablet.py` по-прежнему слушает только `127.0.0.1:8196`. Caddy проверяет заголовок Origin перед отправкой запросов на `/classic-mini/ws` и раздаёт `/classic-mini/mini/*` из отдельного каталога. Разрешённый источник — `https://vadimosovsky.github.io`. Путь проекта в Origin не передаётся, поэтому доступ есть у всех приложений этого сайта. Шлюз рассчитан на доверенную домашнюю сеть.
 
-1. На ПК с локальными [ресурсами](../assets/README.md) выполните `yarn prepare:manuals`. Скопируйте папку `web/public/mini` в `/media/fat/linux/classic-mini/web/` на MiSTer. Проверьте, что получился путь `web/mini/nes/menu.json`. Повторяйте копирование при изменении ресурсов.
+1. На ПК с локальными [ресурсами](../assets/README.md) выполните `yarn prepare:manuals`. Скопируйте папку `web/public/mini` в `/media/fat/linux/classic-mini/web/` на MiSTer. Проверьте, что получился путь `web/mini/nes/menu.json`. При первой установке папки обложек нужны для сверки с Mini. После переноса обновляйте только нужные файлы, чтобы не вернуть копии обложек на MiSTer.
 2. Поместите [classic-mini.caddy](classic-mini.caddy) рядом с `/media/fat/linux/playroom-caddy/Caddyfile`. Сохраните резервную копию Caddyfile. Внутри сайта Playroom перед блоком `@pages` добавьте строку `import classic-mini.caddy`.
 3. Из папки `/media/fat/linux/playroom-caddy/` проверьте конфигурацию командой `./caddy adapt --config Caddyfile --adapter caddyfile >/dev/null`. Примените её через `./service.sh restart`. Перезапуск кратковременно прерывает соединения Playroom.
 
@@ -99,38 +99,50 @@ Kiosk оставляет выбранный фон MENU. В Main 261207 [пер�
 
 ## Установка игр и запуск
 
-Подключите Mini к MiSTer по USB, включите консоль и оставьте MiSTer в MENU. В каталоге `/media/fat/linux/classic-mini/` на MiSTer запустите [импорт](import_games.py) для подключённой модели.
+### Перенос на Mini
 
-| Консоль | Команда |
-|---|---|
-| NES Classic Mini | `python3 -B import_games.py nes` |
-| Famicom Mini | `python3 -B import_games.py famicom` |
+Установите модули и обновите `classic-mini.caddy` по [инструкции для шлюза](#github-pages). Для первого переноса нужны обложки в `web/mini/<модель>/covers/` и файл `/media/fat/games/NES/Super Mario Bros. (World).nes`. Для европейского каталога заранее подготовьте PAL-файлы по инструкции ниже. Подключите Mini с геймпадом, дождитесь готовности и оставьте MiSTer в MENU.
 
-Без аргумента по-прежнему выбирается Famicom. Импортёр проверяет модель, читает 30 штатных игр из SquashFS и сверяет SHA-256 по обе стороны USB. При повторном запуске он пропускает идентичные файлы и останавливается при несовпадении с существующим файлом. Загрузчик получает код игры и модель, строит путь на MiSTer и сверяет SHA-256 перед запуском.
+В каталоге `/media/fat/linux/classic-mini/` выполните первую команду для подключённой модели. После проверки игры и обложек вернитесь в MENU и выполните вторую команду, чтобы убрать старые копии.
 
-Для Famicom импорт создаёт `/media/fat/linux/classic-mini/famicom.json` и помещает 26 файлов NES и четыре FDS в `/media/fat/games/NES/Classic Mini/Famicom/`. В `/media/fat/linux/classic-mini/originals/famicom/` сохраняются пять оригинальных контейнеров. У Excitebike извлекается диапазон с 48 до 41024 байт без последней границы, четвёртый байт заголовка заменяется на `1A`. Все 40960 байт данных после заголовка совпадают с оригиналом. На дисках QD убираются двухбайтовые поля после блоков, каждая сторона дополняется нулями до 65500 байт. Для FDS нужен `/media/fat/games/NES/boot0.rom` размером 8192 байта.
+| Модель | Настройка | Проверка и удаление копий |
+|---|---|---|
+| NES Mini | `python3 -B migrate_mini.py nes` | `python3 -B migrate_mini.py nes --remove-copies` |
+| Famicom Mini | `python3 -B migrate_mini.py famicom` | `python3 -B migrate_mini.py famicom --remove-copies` |
 
-Для NES импорт создаёт `/media/fat/linux/classic-mini/nes.json` и помещает 30 файлов NES в `/media/fat/games/NES/Classic Mini/NES/`. Для Excitebike применяется то же преобразование, что и на Famicom. Исходный контейнер `WUP-FAGE` сохраняется в `/media/fat/linux/classic-mini/originals/nes/`. Импорт NES работает и без геймпада, но для выхода из состояния `connecting` в меню нужен хотя бы один подключённый геймпад.
+[Установщик](migrate_mini.py) проверяет модель платы и контрольные суммы 30 штатных игр. Он читает штатные игры и обложки из SquashFS на Mini. В `/var/lib/classic-mini/<модель>/` добавляется английская версия World, а для NES с европейским каталогом также образы PAL и европейские обложки. Существующий файл с другим содержимым останавливает установку. Системные файлы Mini не меняются.
 
-В штатном режиме для Super Mario Bros. в обеих моделях (`CLV-P-HAAAJ` и `CLV-P-NAAAE`) загрузчик выбирает английскую версию `/media/fat/games/NES/Super Mario Bros. (World).nes` и сверяет данные после заголовка с игрой из каталога Famicom. Для этого запуска нужен `famicom.json`.
+На MiSTer остаются списки игр и контрольные суммы обложек в `assets-<модель>.json`, настройки, сохранения и PDF. Перед удалением установщик заново сверяет файлы с подключённой Mini. Удаляются только совпадающие копии из каталога игр Classic Mini этой модели, её исходные контейнеры в `originals/` и PNG из `covers/` и `covers-eu/`. Общая библиотека MiSTer остаётся доступной независимо от Classic Mini.
+
+### Как загружается игра
+
+При полном запуске или восстановлении из файла [загрузчик](launcher.py) запрашивает по USB только выбранную игру. [Модуль чтения](mini_usb.py) сверяет модель, сеанс USB и SHA-256. При ошибке загрузка прекращается. Для передачи ядру файл ненадолго появляется в `/tmp/famicom-usb-bridge/rom/<модель>/` в оперативной памяти. После загрузки, отмены или ошибки служба убирает его. Имена файлов остались прежними для совместимости сохранений. При продолжении с паузы игра уже находится в FPGA.
+
+Распаковка Excitebike и преобразование четырёх дисков Famicom из QD в FDS происходят в памяти. Для FDS нужен `/media/fat/games/NES/boot0.rom` размером 8192 байта. В штатном регионе Super Mario Bros. на обеих моделях запускается как `Super Mario Bros. (World).nes` с подключённой Mini.
+
+[Служба обложек](mini_assets.py) читает PNG одним пакетом по первому запросу и держит их в памяти на время подключения. Шлюз и `yarn dev:wifi` передают запросы обложек в `tablet.py` на порт 8196. Адреса для планшета не меняются. Инструкции загружаются отдельно по прежней схеме.
 
 ### Европейский каталог NES
 
-После штатного импорта можно установить 24 европейских издания. Список имён и ревизий задан в [nes_pal.py](nes_pal.py). На компьютере из корня проекта выполните `python mister/nes_pal.py <папка-с-ZIP> .import/pal`. Каждый ZIP должен содержать один одноимённый файл NES 2.0 с признаком PAL. Скрипт проверяет размер картриджа и записывает SHA-256 в отдельный список.
+Для NES можно подготовить 24 европейских издания. Список имён и ревизий задан в [nes_pal.py](nes_pal.py). На компьютере из корня проекта выполните `python mister/nes_pal.py <папка-с-ZIP> .import/pal`. Каждый ZIP должен содержать один одноимённый файл NES 2.0 с признаком PAL. Скрипт проверяет размер картриджа и записывает SHA-256 в отдельный список.
 
-При выключенной Mini в MENU скопируйте папку `.import/pal/NES PAL` в `/media/fat/games/NES/Classic Mini/`, затем `.import/pal/nes-pal.json` в `/media/fat/linux/classic-mini/`. После обновления модулей Python перезапустите службу Classic Mini. На NES откройте глобус и выберите «Регион игр» → «Европа». Выбор хранится в `linux/classic-mini/nes-region`. Без этого файла действует регион «США», даже если PAL-каталог установлен. Для возврата выберите «США» в том же меню.
+При выключенной Mini в MENU скопируйте папку `.import/pal/NES PAL` в `/media/fat/games/NES/Classic Mini/`, затем `.import/pal/nes-pal.json` в `/media/fat/linux/classic-mini/`. Перенесите игры и обложки на Mini по [инструкции выше](#перенос-на-mini). На NES откройте глобус и выберите «Регион игр» → «Европа». Выбор хранится в `linux/classic-mini/nes-region`. Без этого файла действует регион «США», даже если PAL-каталог установлен. Для возврата выберите «США» в том же меню.
 
 | Карточки NES | Источник | Режим |
 |---|---|---|
-| 24 европейских издания, включая Super Mario Bros. | `NES PAL/`, проверка по `nes-pal.json` | PAL |
-| Donkey Kong, Donkey Kong Jr., Ice Climber, Kid Icarus | Штатные файлы из `NES/` с дополнительной сверкой SHA-256 данных PRG и CHR с общими региональными изданиями | PAL |
-| Final Fantasy и Tecmo Bowl | Штатные файлы из `NES/` | NTSC |
+| 24 европейских издания, включая Super Mario Bros. | `/var/lib/classic-mini/nes/` на Mini, проверка по `nes-pal.json` | PAL |
+| Donkey Kong, Donkey Kong Jr., Ice Climber, Kid Icarus | Штатные файлы на NES Mini с дополнительной сверкой SHA-256 данных PRG и CHR с общими региональными изданиями | PAL |
+| Final Fantasy и Tecmo Bowl | Штатные файлы на NES Mini | NTSC |
 
-Карточка Super C меняется на Probotector II, Ninja Gaiden на Shadow Warriors. При отсутствии европейской обложки остаётся американская. У PAL отдельные файлы точек `nes-pal-*.point`. При повреждении европейского файла запуск отклоняется. Famicom всегда использует прежний каталог и NTSC.
+Карточка Super C меняется на Probotector II, Ninja Gaiden на Shadow Warriors. При отсутствии европейской обложки остаётся американская. У PAL отдельные файлы точек `nes-pal-*.point`. При повреждении европейского файла запуск отклоняется. Famicom использует штатный каталог и NTSC.
 
 ### Настройки запуска
 
-MGL задаёт соответствующий регион, `Savestates to SDCard = On`, палитру `NES Classic`, `Scandoubler Fx = None` и `Vertical Crop = Disabled`. На HDMI пиксельный режим использует пропорции 4:3 и обычный масштаб MiSTer, как и режимы RF и AV. Файл передаётся в слот 0 с `delay="0"`. Выбор изображения действует при запуске и восстановлении игры.
+MGL задаёт соответствующий регион, `Savestates to SDCard = On`, `Scandoubler Fx = None` и `Vertical Crop = Disabled`. На HDMI пиксельный режим использует пропорции 4:3 и обычный масштаб MiSTer, как и режимы RF и AV. Файл передаётся в слот 0 с `delay="0"`. Выбор изображения действует при запуске и восстановлении игры.
+
+Для PAL в режиме RGB загрузчик выбирает `Palette = Custom`. В [nes_pal.py](nes_pal.py) таблица `PAL_RGB` содержит 64 цвета, измеренных на MiSTer в PAL AV с фильтром Budget TV и нейтральными настройками. Каждый канал округлён по среднему в центре однотонного поля на строках обеих фаз PAL. Чередование оттенков по строкам и размытие границ остаются особенностями AV. Для NTSC в RGB используется `NES Classic`, в том числе для Famicom, Final Fantasy и Tecmo Bowl.
+
+Перед запуском PAL RGB служба записывает палитру в `/tmp/famicom-usb-bridge/nes-pal.pal` (192 байта) и её путь в `nes-pal.f3` (1024 байта). Через `mount --bind` служба временно подставляет этот файл вместо `/media/fat/config/NES.f3`, сохраняя личный выбор пользователя. Служба снимает подстановку после чтения палитры Main, при ошибке запуска и при перезапуске службы. Для этого нужны права на монтирование и утилиты `mount`, `umount` в Linux на MiSTer. Передача файла в слоте 3 через MGL приводит к сохранению выбора в общем `NES.f3`.
 
 Для файлов `.fds` загрузчик дополнительно задаёт `Disk Swap = FDS button` в MGL. Общий `NES.CFG` остаётся без изменений. При запуске и после переподключения планшет получает `disk <код> <PID Main> <сторона>`. По команде `flip famicom <код> <PID Main> <сторона>` служба сверяет активный образ и сеанс, затем отправляет одно нажатие `tap core:FDS` через Zaparoo. Отсутствие ответа не вызывает повторной отправки.
 
@@ -142,8 +154,10 @@ MGL задаёт соответствующий регион, `Savestates to SDC
 |---|---|---|---|---|---|
 | Пиксельный (`rgb`) | Обе | Off | +8 | Vertical Overscan | Normal |
 | Аналоговый (`rf`) | Famicom | RF | 0 | Normal | Normal |
-| Аналоговый (`av`) | NES NTSC | Budget TV | 0 | Normal | Normal |
-| Аналоговый (`av`) | NES PAL | Budget TV (британская NES с Mitsumi) | 0 | Normal | Normal |
+| Аналоговый (`av`) | NES NTSC | Budget TV | +10 | Normal | Normal |
+| Аналоговый (`av`) | NES PAL | Budget TV (британская NES с Mitsumi) | +7 | Normal | Normal |
+
+Настройки AV выравнивают левую границу кадра по RGB с учётом [разницы в синхронизации декодеров](../core/README.md#положение-на-аналоговом-телевизоре). Выбор зависит от фактического видеостандарта игры. В европейском каталоге Final Fantasy и Tecmo Bowl используют NTSC.
 
 Для композитного PAL нужна сборка Mini с поддержкой PAL AV в форке NES. Сдвиг действует только на прямой аналоговый выход. Загрузчик передаёт его при каждом полном запуске, включая восстановление из сохранённой позиции. При снятии паузы без перезагрузки ядра сохраняется текущий видеорежим.
 

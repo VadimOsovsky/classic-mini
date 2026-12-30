@@ -4,12 +4,12 @@ export type Region = 'us' | 'eu'
 
 export const nesLabels = {
   en: ['Menu language', 'Game region', 'USA', 'Europe'],
-  fr: ['Langue du menu', 'Région des jeux', 'Amérique', 'Europe'],
-  de: ['Menüsprache', 'Spielregion', 'Amerika', 'Europa'],
-  it: ['Lingua del menu', 'Regione dei giochi', 'America', 'Europa'],
-  es: ['Idioma del menú', 'Región de los juegos', 'América', 'Europa'],
-  nl: ['Menutaal', 'Spelregio', 'Amerika', 'Europa'],
-  pt: ['Idioma do menu', 'Região dos jogos', 'América', 'Europa'],
+  fr: ['Langue du menu', 'Région des jeux', 'USA', 'Europe'],
+  de: ['Menüsprache', 'Spielregion', 'USA', 'Europa'],
+  it: ['Lingua del menu', 'Regione dei giochi', 'USA', 'Europa'],
+  es: ['Idioma del menú', 'Región de los juegos', 'USA', 'Europa'],
+  nl: ['Menutaal', 'Spelregio', 'USA', 'Europa'],
+  pt: ['Idioma do menu', 'Região dos jogos', 'USA', 'Europa'],
   ru: ['Язык меню', 'Регион игр', 'США', 'Европа'],
 } as const
 

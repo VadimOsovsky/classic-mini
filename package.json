@@ -4,6 +4,7 @@
   "packageManager": "yarn@1.22.22",
   "type": "module",
   "scripts": {
+    "prepare:icons": "node scripts/prepare-icons.mjs",
     "prepare:menu": "node scripts/prepare-menu.mjs",
     "prepare:manuals": "node scripts/prepare-menu.mjs && node scripts/prepare-manuals.mjs",
     "predev": "node scripts/prepare-menu.mjs",
@@ -16,6 +17,7 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^0.1.96",
     "typescript": "5.9.3",
     "vite": "7.3.2",
     "vite-plugin-pwa": "2.0.0",

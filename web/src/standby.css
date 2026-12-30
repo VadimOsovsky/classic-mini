@@ -27,7 +27,7 @@ main:is([data-state="off"], [data-state="connecting"]) {
   pointer-events: none;
 }
 
-#standby .channel, #mute {
+#standby .channel, #speaker {
   position: absolute;
   top: 5%;
   height: var(--icon);
@@ -42,7 +42,7 @@ main:is([data-state="off"], [data-state="connecting"]) {
   width: calc(1.3 * var(--icon));
 }
 
-#mute {
+#speaker {
   right: 5%;
   width: var(--icon);
   padding: 0;
@@ -55,13 +55,13 @@ main:is([data-state="off"], [data-state="connecting"]) {
   -webkit-tap-highlight-color: transparent;
 }
 
-#mute svg { width: 70%; pointer-events: none; }
-#mute[data-muted="true"] .waves, #mute[data-muted="false"] .cross { display: none; }
-#mute:focus-visible { outline: 3px solid currentColor; outline-offset: 5px; }
+#speaker svg { width: 70%; pointer-events: none; }
+#speaker[data-ready="false"] .waves, #speaker[data-ready="true"] .cross { display: none; }
+#speaker:focus-visible { outline: 3px solid currentColor; outline-offset: 5px; }
 @media (hover: hover) {
-  #mute:hover { background: #14533488; border-color: currentColor; }
+  #speaker:hover { background: #14533488; border-color: currentColor; }
 }
-#mute:active { color: #042017; background: var(--green); translate: 0 2px; }
+#speaker:active { color: #042017; background: var(--green); translate: 0 2px; }
 
 #standby .signal {
   position: absolute;
