@@ -476,12 +476,12 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         for model, suffix in [('nes', 'rf'), ('famicom', 'av')]:
             self.assertEqual(self.service.request(
                 f'launch {model} {self.code} {suffix}', model, self.changed, self.failed), 'unavailable')
-        for mode, option in [('rf', 'RF'), ('av', 'Budget TV'), ('rgb', 'Off')]:
+        for mode, option, position in [('rf', 'RF', '+6'), ('av', 'Budget TV', '+6'), ('rgb', 'Off', '+8')]:
             xml = launcher.mgl_for(self.rom, mode, self.root)
             self.assertIn('"Savestates to SDCard" value="On"', xml)
             self.assertIn('linux/classic-mini/core/NES</rbf>', xml)
             self.assertIn(f'"Composite Filter" value="{option}"', xml)
-            self.assertIn('<option name="Analog H-Position" value="+8"/>', xml)
+            self.assertIn(f'<option name="Analog H-Position" value="{position}"/>', xml)
             self.assertEqual(xml.count('Analog H-Position'), 1)
             self.assertIn('<option name="Scale" value="Normal"/>', xml)
             self.assertIn('<option name="Vertical Crop" value="Disabled"/>', xml)

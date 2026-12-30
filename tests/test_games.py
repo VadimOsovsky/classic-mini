@@ -149,7 +149,7 @@ class PalCatalogue(unittest.TestCase):
                 path = launcher.resolve('nes', 'CLV-P-' + key, games, dest)
                 xml = launcher.mgl_for(path, 'av', dest)
                 self.assertIn('"System Type" value="NTSC"', xml)
-                self.assertIn('"Analog H-Position" value="+8"', xml)
+                self.assertIn('"Analog H-Position" value="+6"', xml)
 
     def test_reject_renamed_ntsc(self):
         with TemporaryDirectory() as temp:

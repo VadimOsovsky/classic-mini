@@ -184,8 +184,7 @@ def mgl_for(path, display, lib=LIB):
 
 def _mgl(path, display, pal, lib=LIB):
     composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
-    # Famicom RF and US AV start two NES dots left of RGB at the same setting.
-    position = '+8'
+    position = '+8' if display == 'rgb' else '+6'
     if display == 'av':
         if pal:
             position = '+7'
