@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { Panel } from '../web/src/menu/panel.ts'
 import { Fonts, parseFont } from '../web/src/menu/fonts.ts'
 import type { Art, Game, Language, Model } from '../web/src/menu/types.ts'
@@ -16,6 +17,7 @@ function scene(top: number, games: Game[] = [], fonts?: Fonts, labels: Record<st
   } as unknown as CanvasRenderingContext2D
   const art: Art = {
     model, get language() { return language }, setLanguage(value) { language = value },
+    optionArrows: {} as HTMLImageElement,
     previews: {
       pixel: { naturalWidth: 256, naturalHeight: 240 } as HTMLImageElement,
       analog: { naturalWidth: 512, naturalHeight: 224 } as HTMLImageElement,
@@ -174,6 +176,28 @@ test('NES switches languages and requests a region change on separate rows', () 
   panel.input('↓', false, 920)
   assert.equal(panel.index, 1)
   assert.equal(panel.art.model, 'nes')
+})
+
+test('NES option arrows have solid pixels on both rows at fractional tablet scales', async () => {
+  const { panel } = scene(2, [], undefined, {}, 'nes', 'ru')
+  const arrows = await loadImage('web/src/menu/option-arrows.png')
+  panel.art.optionArrows = arrows as unknown as HTMLImageElement
+  for (const scale of [0.8, 1.25, 1.6, 2732 / 1280]) {
+    const ctx = createCanvas(Math.ceil(1280 * scale), Math.ceil(960 * scale)).getContext('2d')
+    ctx.scale(scale, scale)
+    ctx.imageSmoothingEnabled = false
+    panel.draw(ctx as unknown as CanvasRenderingContext2D, 300, 240)
+    for (const [cy, color] of [[432, 255], [528, 188]]) {
+      for (const left of [642, 1023]) {
+        const x = Math.ceil(left * scale)
+        const width = Math.floor((left + 15) * scale) - x
+        const row = ctx.getImageData(x, Math.floor(cy * scale), width, 1).data
+        for (let i = 0; i < row.length; i += 4) {
+          assert.equal(row[i], color, `scale ${scale} at ${x + i / 4}, ${cy}`)
+        }
+      }
+    }
+  }
 })
 
 test('legal tabs deduplicate publisher-sorted credits and page through only visible rows', () => {

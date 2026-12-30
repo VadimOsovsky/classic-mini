@@ -28,6 +28,7 @@ export interface Art {
   setLanguage(language: Language): void
   fonts: Fonts
   previews: Record<'analog' | 'pixel', HTMLImageElement>
+  optionArrows: HTMLImageElement
   cover(game: Game, small?: boolean): HTMLImageElement
   sprite(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, width?: number, height?: number,
          shadow?: boolean): void

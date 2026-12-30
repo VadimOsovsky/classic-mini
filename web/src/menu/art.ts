@@ -3,6 +3,7 @@ import { loadFonts } from './fonts.ts'
 import { menuLanguage } from './language.ts'
 import analogPreview from './previews/analog.png'
 import pixelPreview from './previews/pixel.png'
+import optionArrowsUrl from './option-arrows.png'
 import { assetRoot } from '../connection.ts'
 
 interface AtlasEntry {
@@ -63,7 +64,7 @@ function makeCard(model: Model, name: string, width: number, height: number, sha
 
 async function assets(model: Model) {
   const path = assetRoot + model + '/'
-  const [data, atlas, fonts, analog, pixel] = await Promise.all([
+  const [data, atlas, fonts, analog, pixel, optionArrows] = await Promise.all([
     fetch(path + 'menu.json').then(response => {
       if (!response.ok) throw Error('Missing ' + model + ' assets')
       return response.json() as Promise<Directory>
@@ -72,6 +73,7 @@ async function assets(model: Model) {
     loadFonts(model),
     decode(analogPreview),
     decode(pixelPreview),
+    decode(optionArrowsUrl),
   ])
   const covers = new Map<string, HTMLImageElement>()
   const cards = new Map<string, HTMLCanvasElement>()
@@ -103,6 +105,7 @@ async function assets(model: Model) {
   const art: Art = {
     model,
     previews: { analog, pixel },
+    optionArrows,
     get language() { return language },
     setLanguage(next) { language = menuLanguage(model, next) },
     get fonts() { return language === 'ja' ? fonts.ja : fonts.latin },

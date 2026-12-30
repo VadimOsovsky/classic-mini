@@ -161,7 +161,7 @@ function thumbnail(ctx: Context, art: Art, image: HTMLImageElement | undefined, 
   ctx.fillStyle = '#000'
   ctx.fillRect(x, y, width, height)
   if (image?.naturalWidth && image.naturalHeight) {
-    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingEnabled = false
     ctx.drawImage(image, x, y, width, height)
   } else {
     art.sprite(ctx, 'icon_Resume', -24, -34, 48, 48)

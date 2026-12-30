@@ -260,12 +260,10 @@ export class Panel {
         }
         art.fonts.draw(ctx, 'm', labels[i], 250, y, { valign: 'middle', maxWidth: 350 })
         art.fonts.draw(ctx, 'm', values[i], 840, y, { ...center, maxWidth: 306 })
-        ctx.fillStyle = index === i ? '#fff' : '#bcbcbc'
-        for (let n = 0; n < 5; n++) {
-          const h = 3 + n * 6
-          ctx.fillRect(642 + n * 3, y - 1 - n * 3, 3, h)
-          ctx.fillRect(1035 - n * 3, y - 1 - n * 3, 3, h)
-        }
+        // Draw each arrow in one pass so fractional scaling cannot expose seams.
+        const row = index === i ? 0 : 9
+        ctx.drawImage(art.optionArrows, 0, row, 5, 9, 642, y - 13, 15, 27)
+        ctx.drawImage(art.optionArrows, 5, row, 5, 9, 1023, y - 13, 15, 27)
       })
       return
     }
@@ -293,7 +291,7 @@ export class Panel {
       // 224-line AV picture. Show the same field of view in both TVs.
       const frame = art.previews[preview]
       ctx.save()
-      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingEnabled = preview === 'analog'
       ctx.drawImage(frame, 0, (frame.naturalHeight - 224) / 2, frame.naturalWidth, 224,
         x - 120, 276, 240, 180)
       ctx.restore()
