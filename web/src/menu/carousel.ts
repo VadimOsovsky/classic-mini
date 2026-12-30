@@ -133,7 +133,7 @@ function backupWarning(ctx: CanvasRenderingContext2D, art: Art, game: Game, x: n
 export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navigation,
                              ms: number, resumeProgress = 0, pointFocused = false, saved?: Slots) {
   const { games, index } = nav
-  if (saved) games[index].saveMask = slotMask(saved)
+  if (saved && !nav.panel.preview) games[index].saveMask = slotMask(saved)
   const landed = nav.panel.landedSlot(ms)
   const titleY = nav.layout.titleY - 52 * resumeProgress
   const { stride, cardLift } = nav.layout

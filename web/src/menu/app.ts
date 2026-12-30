@@ -25,7 +25,9 @@ export class Menu {
   private erasure?: ReturnType<typeof pointErasure>
   private launch?: { blackAt: number, onBlack: () => void }
   private request: (command: MenuCommand) => void
-  savePending = false
+  editPending = false
+  private saving?: { slot: number, point: SuspendPoint, before: Slots }
+  get savePending() { return !!this.saving }
   private options: Panel['options'] = { display: 'rgb', toggles: [true, false, false] }
   private frame?: number
   private lastIdleFrame?: string
@@ -124,6 +126,7 @@ export class Menu {
   }
 
   setPoint(point?: SuspendPoint) {
+    if (this.saving) return
     this.erasure = undefined
     this.point = point
     this.nav.pointCode = point?.code
@@ -131,17 +134,51 @@ export class Menu {
   }
 
   setMasks(masks: Record<string, number>) {
-    for (const game of this.nav.games) game.saveMask = masks[game.code] ?? 0
+    for (const game of this.nav.games) {
+      const pending = this.saving?.point.code === game.code ? 1 << this.saving.slot : 0
+      game.saveMask = (masks[game.code] ?? 0) | pending
+    }
     this.lastIdleFrame = undefined
   }
 
+  beginSave(slot: number) {
+    const point = this.activePoint, before = this.nav.slots
+    if (!point || !before) return
+    this.saving = { slot, point, before }
+    // Keep the rollback data outside navigation. Back now works exactly
+    // like Back from the normal list, even during the first drop frame.
+    this.point = undefined
+    this.nav.pointCode = undefined
+    this.setSlots(before)
+  }
+
+  finishSave() {
+    const pending = this.saving
+    this.saving = undefined
+    this.nav.panel.preview = undefined
+    this.lastIdleFrame = undefined
+    return pending
+  }
+
+  restoreSave(point: SuspendPoint, slot: number, before?: Slots) {
+    this.focusGame(point.code)
+    this.nav.panel.cursors[point.code] = slot
+    this.setPoint(point)
+    this.setSlots(before)
+    this.press('↓')
+  }
+
   failed() {
+    const pending = this.finishSave()
+    if (pending) return this.restoreSave(pending.point, pending.slot, pending.before)
     this.nav.panel.failed()
     this.lastIdleFrame = undefined
   }
 
   setSlots(slots?: Slots) {
-    this.nav.setSlots(slots, !!this.activePoint)
+    const preview = this.saving?.point.code === this.code ? this.saving : undefined
+    this.nav.panel.preview = preview
+    this.nav.setSlots(slots ?? preview?.before, !!this.activePoint)
     this.lastIdleFrame = undefined
   }
 
@@ -277,7 +314,7 @@ export class Menu {
       this.lastIdleFrame = undefined
     }
     if (this.panel) this.panelEffect(this.panel.tick(ms))
-    else if (!this.savePending) this.action(nav.tick(ms), ms)
+    else if (!this.editPending) this.action(nav.tick(ms), ms)
     const idle = this.idleFrame(ms)
     if (idle === undefined || idle !== this.lastIdleFrame) {
       this.lastIdleFrame = idle
@@ -313,6 +350,7 @@ export class Menu {
 
   private action(action: Action, now: number) {
     if (!action) return
+    if (this.saving && (action === 'launch' || action === 'resume')) return
     const { nav } = this
     this.lastIdleFrame = undefined
     if (action === 'open') {
@@ -379,7 +417,8 @@ export class Menu {
   }
 
   input(button: string, down: boolean, player = 1) {
-    if (this.savePending && down) return
+    if (this.editPending && down) return
+    if (this.saving && down && this.nav.focus === 'slots' && !['B', '↑', '←', '→'].includes(button)) return
     const now = performance.now()
     if (this.panel) {
       this.lastIdleFrame = undefined
@@ -409,7 +448,7 @@ export class Menu {
   // Capture an overwrite from pointerdown. Its pointerup must never become
   // a second tap (possibly a resume if the server already confirmed it).
   beginTouch(x: number, y: number) {
-    if (this.savePending) return true
+    if (this.editPending) return true
     if (this.panel?.beginTouch(x, y, this.nav.layout.extra)) {
       this.input('A', true, 4)
       return true
@@ -427,7 +466,7 @@ export class Menu {
   }
 
   tap(x: number, y: number) {
-    if (this.savePending) return
+    if (this.editPending) return
     const { nav, panel } = this
     const ms = performance.now()
     if (panel) {

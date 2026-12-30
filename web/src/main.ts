@@ -35,6 +35,7 @@ let previewStarted = performance.now()
 let pending: NonNullable<ReturnType<typeof parseKey>>[] = []
 let gesture: { x: number, y: number, id: number, held: boolean, target?: string } | undefined
 let suspended: (SuspendPoint & { model: string }) | undefined
+let interruptedSave: { code: string, seconds: number, slot: number } | undefined
 let slotsCode: string | undefined
 let masks: Record<string, number> = {}
 let region: Region = 'us'
@@ -127,6 +128,13 @@ function updateMenu(returning = false) {
     returnGame = undefined
   }
   if (playing || mode === 'menu') {
+    // On reconnect the server sends its current point before the mode.
+    // Only reopen if that exact pause still exists. Never resend the save.
+    if (!playing && interruptedSave && suspended?.code === interruptedSave.code &&
+        suspended.seconds === interruptedSave.seconds) {
+      menu.restoreSave(suspended, interruptedSave.slot)
+    }
+    interruptedSave = undefined
     menu.setPoint(playing ? undefined : suspended)
     request({ type: 'slots' })
   }
@@ -216,10 +224,16 @@ function setMode(next: Mode, code?: string) {
     returnGame = model && code ? { model, code } : undefined
   }
   if (next === 'sync' || next === 'playing') slotsCode = undefined
-  if (next === 'sync') menu?.setSlots()
   if (mode !== 'menu') {
     editing = undefined
-    if (menu) menu.savePending = false
+    if (menu) {
+      menu.editPending = false
+      const save = menu.finishSave()
+      if (next === 'sync') {
+        if (save) interruptedSave = { code: save.point.code, seconds: save.point.seconds, slot: save.slot }
+        menu.setSlots()
+      }
+    }
     pending = []
     menu?.release()
   }
@@ -254,12 +268,23 @@ function launchError(reason: string) {
     reason = 'suspend'
   }
   const serviceSlot = reason === 'full' || (reason === 'slots' && (mode === 'playing' || mode === 'launching'))
-  if (reason === 'save' || reason === 'edit' || (serviceSlot && menu.savePending)) {
-    if (!menu.savePending) return
+  if (reason === 'save' || reason === 'edit' || (serviceSlot && (menu.savePending || menu.editPending))) {
+    if ((reason === 'save' && !menu.savePending) || (reason === 'edit' && !menu.editPending)) return
     window.clearTimeout(requestTimeout)
-    menu.savePending = false
+    menu.editPending = false
     editing = undefined
+    const restoring = menu.savePending
+    if (restoring) {
+      gesture = undefined
+      manual?.close()
+      manual = undefined
+    }
     menu.failed()
+    if (restoring) {
+      slotsCode = menu.code
+      menu.setMasks(masks)
+      menu.visible(!document.hidden)
+    }
     if (reason === 'edit') {
       slotsCode = undefined
       request({ type: 'slots' })
@@ -394,7 +419,8 @@ function confirmRegion(next: Region) {
 }
 
 function request(command: MenuCommand) {
-  if (!menu || menu.savePending || document.hidden) return
+  if (!menu || menu.editPending || document.hidden) return
+  if (menu.savePending && command.type !== 'slots' && command.type !== 'manual') return
   if (command.type === 'manual') {
     if (manual || (mode !== 'menu' && mode !== 'playing')) return
     gesture = undefined
@@ -464,13 +490,13 @@ function request(command: MenuCommand) {
       menu.setSlots()
     }
   } else {
-    // Keep the original point for rollback. The preview has no revision
-    // and must not accept another command before confirmation.
     if (edit && 'slot' in command) {
-      menu.savePending = true
+      menu.editPending = true
       editing = { ack: `edited ${code} ${action} ${command.id}`, click: action !== 'lock' }
-    } else if (command.type === 'save') menu.savePending = true
-    else {
+    } else if (command.type === 'save') {
+      menu.beginSave(command.slot)
+      menu.setMasks(masks)
+    } else {
       if (command.type === 'launch' || command.type === 'resume') menu.discardOnLaunch()
       setMode('requested', code)
     }
@@ -497,6 +523,7 @@ async function show(screen: Screen) {
   if (screen === 'off' || screen === 'stopping') {
     shownModel = undefined
     lastReturn = undefined
+    interruptedSave = undefined
   }
   if (screen !== 'disconnected' && screen !== suspended?.model) suspended = undefined
   if (screen !== 'disconnected' && screen !== returnGame?.model) returnGame = undefined
@@ -630,7 +657,7 @@ function connect() {
     if (data.startsWith('edited ')) {
       if (editing?.ack === data && menu) {
         window.clearTimeout(requestTimeout)
-        menu.savePending = false
+        menu.editPending = false
         menu.save()
         clearError()
         if (editing.click) sound('click')
@@ -652,9 +679,10 @@ function connect() {
       const next = parsePoint(data)
       if (next === null) {
         suspended = undefined
-        if (menu?.savePending && !editing) {
+        if (menu?.savePending) {
           window.clearTimeout(requestTimeout)
-          menu.savePending = false
+          menu.finishSave()
+          menu.setMasks(masks)
           clearError()
           menu.save()
         }

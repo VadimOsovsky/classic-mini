@@ -1,4 +1,4 @@
-import type { SavedPoint, Slots } from './suspend.ts'
+import type { SavedPoint, Slots, SuspendPoint } from './suspend.ts'
 
 export type SlotAction = 'move' | 'click' | 'cancel' | 'back' | 'save' | 'resume' | 'resumePoint' |
   'empty' | 'lock' | 'moveSlot' | 'delete' | 'push' | 'bounce' | 'verifyHold' | undefined
@@ -21,21 +21,12 @@ export function slotMask(slots: Slots) {
 const overwriteMs = 400
 const isSlot = (i: number) => Number.isInteger(i) && i >= 0 && i < trash
 
-// sys_resumedatalist.resetCurrent chooses the closest occupied slot, with a
-// tie going to the lower index. Only the floating card can target empty slots.
-function nearest(slots: Slots, from: number) {
-  let best = -1
-  for (let i = 0; i < slots.length; i++) {
-    if (slots[i] && (best < 0 || Math.abs(i - from) < Math.abs(best - from))) best = i
-  }
-  return best
-}
-
 // The panel never edits the server snapshot. Keep the two original cards
 // for the short drop/swap animation even if the reply arrives mid-frame.
 export class SlotPanel {
   mode: Mode = 'empty'
   slots?: Slots
+  preview?: { slot: number, point: SuspendPoint }
   cursors: Record<string, number> = {}
   slot = 0
   previousSlot = 0
@@ -82,19 +73,28 @@ export class SlotPanel {
     }
   }
 
-  // The card lands before MiSTer finishes writing. Only the renderer may
-  // use this position until the server supplies a real revision.
+  // The preview remains selectable across closing and reopening the tray.
+  // It never supplies a revision for a command to MiSTer.
   landedSlot(now: number) {
     const fx = this.effect
-    if (this.hasPoint && fx?.kind === 'save' && now - fx.at >= this.saveDropMs) return fx.from
+    if (fx?.kind === 'save' && now - fx.at < this.saveDropMs) return
+    return this.preview?.slot ?? (this.hasPoint && fx?.kind === 'save' ? fx.from : undefined)
   }
 
   private remember() {
     if (this.code && isSlot(this.slot)) this.cursors[this.code] = this.slot
   }
 
+  occupied(slot: number) {
+    return !!this.slots?.[slot] || slot === this.preview?.slot
+  }
+
   private focus(floating: boolean, from: number) {
-    const saved = this.slots ? nearest(this.slots, from) : -1
+    // sys_resumedatalist.resetCurrent breaks ties in favour of the lower index.
+    let saved = -1
+    for (let i = 0; i < trash; i++) {
+      if (this.occupied(i) && (saved < 0 || Math.abs(i - from) < Math.abs(saved - from))) saved = i
+    }
     this.mode = this.hasPoint && (floating || saved < 0) ? 'floating' : saved < 0 ? 'empty' : 'list'
     this.previousSlot = this.slot = this.mode === 'list' ? saved : from
     this.slideFrom = undefined
@@ -192,7 +192,7 @@ export class SlotPanel {
   select(slot: number, now: number): SlotAction {
     if (!this.slots || this.bouncing(now) || this.mode === 'empty' || this.mode === 'confirm' ||
         (!isSlot(slot) && !(this.mode === 'move' && slot === trash))) return
-    if (this.mode === 'list' && !this.slots[slot]) return 'empty'
+    if (this.mode === 'list' && !this.occupied(slot)) return 'empty'
     if (this.slot === slot) return
     this.release()
     this.effect = undefined
@@ -209,7 +209,7 @@ export class SlotPanel {
     const count = this.mode === 'move' ? 5 : 4
     for (let i = 1; i < count; i++) {
       const next = (this.slot + count + i * step) % count
-      if (this.mode !== 'list' || this.slots?.[next]) return this.select(next, now)
+      if (this.mode !== 'list' || this.occupied(next)) return this.select(next, now)
     }
   }
 

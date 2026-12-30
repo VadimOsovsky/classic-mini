@@ -1287,6 +1287,16 @@ test('a save is visible before acknowledgement but A/START wait for the confirme
   press(ws, PAD_B)
   press(ws, 315)
   assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 3 -'])
+  canvas.sprites.length = 0
+  tick(now + 1050)
+  assert.ok(!canvas.sprites.includes('resumebg'))
+  assert.ok(!canvas.sprites.includes('resume_card_float_home'))
+  // The two-game fixture wraps, so each copy of this game has two filled dots.
+  const active = canvas.sprites.filter(name => name === 'game_card_active.png').length
+  assert.ok(active > 0)
+  assert.equal(canvas.sprites.filter(name => name === 'icon_Resume_on_active.png').length, 2 * active)
+  press(ws, 707)
+  checkCards(1070)
   ws.receive(slots(firstPoint, null, null, newPoint))
   checkCards(1100)
   press(ws, 315)
@@ -1314,6 +1324,114 @@ test('a save is visible before acknowledgement but A/START wait for the confirme
   press(ws, 707)
   press(ws, PAD_A)
   assert.equal(ws.sent.length, 4)
+})
+
+test('Back works in the same frame as Save and a late success leaves the carousel alone', async t => {
+  for (const back of ['B', 'up', 'tap', 'swipe']) {
+    await t.test(back, async t => {
+      storage.clear()
+      const { window, canvas, tick } = await open('save-back-' + back)
+      t.after(() => window.dispatchEvent(new Event('pagehide')))
+      const ws = sockets.at(-1)!
+      ws.receive('famicom')
+      ws.receive('point CLV-P-HABVJ 108 -')
+      ws.receive('menu')
+      await Promise.resolve()
+      ws.receive(slots(null, null, null, null))
+      press(ws, 707)
+      tick(performance.now() + 300)
+      tap(canvas, 510, 540)
+      // No paint or acknowledgement between saving and leaving.
+      if (back === 'tap') tap(canvas, 600, 240)
+      else if (back === 'swipe') {
+        pointer(canvas, 'pointerdown', 510, 540)
+        pointer(canvas, 'pointerup', 510, 270)
+      } else press(ws, back === 'B' ? PAD_B : 706)
+      press(ws, 705)
+      assert.equal(canvas.name, 'CLV-P-HAAUJ')
+      assert.equal(ws.queries.at(-1), 'slots famicom CLV-P-HAAUJ')
+      ws.receive('slots CLV-P-HAAUJ [null,null,null,null]')
+      ws.receive(slots(null, newPoint, null, null))
+      ws.receive('point -')
+      canvas.sprites.length = 0
+      tick(performance.now() + 900)
+      assert.equal(canvas.name, 'CLV-P-HAAUJ')
+      assert.ok(!canvas.sprites.includes('resumebg'))
+      assert.ok(!canvas.sprites.includes('resume_card_float_mini'))
+      assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 1 -'])
+      press(ws, PAD_A)
+      assert.equal(ws.sent[1], 'launch famicom CLV-P-HAAUJ rgb')
+    })
+  }
+})
+
+test('a failed background save restores the original floating card and target for retry', async t => {
+  storage.clear()
+  const { window, canvas, tick, label } = await open('save-rollback')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('point CLV-P-HABVJ 108 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  ws.receive(slots(firstPoint, null, null, null))
+  press(ws, 707)
+  tap(canvas, 770, 540)
+  press(ws, PAD_B)
+  press(ws, 705)
+  ws.receive('slots CLV-P-HAAUJ [null,null,null,null]')
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  ws.receive('error save')
+  assert.equal(label.textContent, 'Не удалось сохранить точку')
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  canvas.sprites.length = 0
+  tick(performance.now() + 500)
+  assert.ok(canvas.sprites.includes('resume_card_float'))
+  assert.ok(canvas.sprites.includes('registration_frame'))
+  assert.equal(canvas.sprites.filter(name => name === 'resume_card_empty').length, 3)
+  assert.equal(ws.sent.length, 1)
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, Array(2).fill('save famicom CLV-P-HABVJ 2 -'))
+  ws.receive(slots(firstPoint, null, newPoint, null))
+  ws.receive('point -')
+})
+
+test('a reconnect during a background save only reopens an unsaved pause', async t => {
+  for (const committed of [false, true]) {
+    await t.test(committed ? 'committed' : 'still paused', async t => {
+      storage.clear()
+      const { window, canvas, tick } = await open('background-reconnect-' + committed)
+      t.after(() => window.dispatchEvent(new Event('pagehide')))
+      const ws = sockets.at(-1)!
+      const point = 'point CLV-P-HABVJ 108 -'
+      ws.receive('famicom')
+      ws.receive(point)
+      ws.receive('menu')
+      await Promise.resolve()
+      ws.receive(slots(null, null, null, null))
+      press(ws, 707)
+      tap(canvas, 1030, 540)
+      press(ws, PAD_B)
+      press(ws, 705)
+      window.dispatchEvent(new Event('online'))
+      const live = sockets.at(-1)!
+      live.receive('famicom')
+      live.receive(committed ? 'point -' : point)
+      live.receive('menu')
+      await Promise.resolve()
+      live.receive(slots(null, null, null, committed ? newPoint : null))
+      canvas.sprites.length = 0
+      tick(performance.now() + 500)
+      assert.equal(canvas.name, committed ? 'CLV-P-HAAUJ' : 'CLV-P-HABVJ')
+      assert.equal(canvas.sprites.includes('resume_card_float'), !committed)
+      assert.equal(canvas.sprites.includes('resumebg'), !committed)
+      assert.deepEqual(live.sent, [])
+      if (!committed) {
+        press(live, PAD_A)
+        assert.deepEqual(live.sent, ['save famicom CLV-P-HABVJ 3 -'])
+      }
+    })
+  }
 })
 
 test('an occupied position requires an uninterrupted hold by touch or the controller', async t => {
@@ -1356,7 +1474,12 @@ test('an occupied position requires an uninterrupted hold by touch or the contro
   tick(performance.now() + 2050)
   ws.receive('key 2 304 0')
   assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 2 0123456789abcdef'])
+  press(ws, PAD_B)
   ws.receive('error save')
+  canvas.sprites.length = 0
+  tick(performance.now() + 400)
+  assert.ok(canvas.sprites.includes('resume_card_float'))
+  assert.ok(canvas.sprites.includes('resume_card'))
   pointer(canvas, 'pointerdown', 770, 540)
   tick(performance.now() + 1050)
   ws.receive(slots(null, null, newPoint, null))

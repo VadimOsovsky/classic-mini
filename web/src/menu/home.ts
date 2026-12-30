@@ -174,7 +174,8 @@ export function drawHome(ctx: Context, art: Art, nav: Navigation, ms: number, _c
   const { height, footerY, centerY, hintsY } = nav.layout
   ctx.fillStyle = art.model === 'famicom' ? '#ebe2d5' : '#00153d'
   ctx.fillRect(0, 0, 1280, height)
-  drawCarousel(ctx, art, nav, ms, nav.lift(ms), nav.focus === 'slots' && (!!point || !!saved?.some(Boolean)), saved)
+  const hasCards = !!point || !!nav.panel.preview || !!saved?.some(Boolean)
+  drawCarousel(ctx, art, nav, ms, nav.lift(ms), nav.focus === 'slots' && hasCards, saved)
   toolbar(ctx, art, nav, ms)
   art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
   const hints = nav.focus === 'top'

@@ -125,9 +125,12 @@ export function slotTarget(nav: Navigation, x: number, y: number, areas: ReturnT
   }
   y -= nav.layout.extra
   if (y >= 644 && y <= 694) {
-    if (areas.length !== hints[mode].length) return
+    // A tap can land before the first paint after saving. Hit-test the
+    // Back button in the row the user can still see.
+    const row = nav.panel.preview && areas.length === hints.floating.length ? hints.floating : hints[mode]
+    if (areas.length !== row.length) return
     const index = areas.findIndex(({ start, end }) => x >= start && x < end)
-    const name = hints[mode][index]?.[0]
+    const name = row[index]?.[0]
     if (name === 'direction_lateral') return '→'
     if (name === 'direction_down') return '↓'
     if (name === 'A') return slot
@@ -147,7 +150,7 @@ export function slotTarget(nav: Navigation, x: number, y: number, areas: ReturnT
   }
   const i = slotHit(x + (mode === 'move' ? 30 : 0), y)
   if (i === undefined) return 'B'
-  if (mode === 'list' && !nav.slots?.[i]) return
+  if (mode === 'list' && !nav.panel.occupied(i)) return
   return i
 }
 
@@ -489,7 +492,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   for (let i = 0; i < 4; i++) {
     const cx = slotX(i)
     art.sprite(ctx, 'icon_numer_' + (i + 1), cx - 144, 456, 39, 39)
-    const item = i === landed ? point : slots?.[i]
+    const item = i === landed ? panel.preview?.point ?? point : slots?.[i]
     if (expanding && i === slot) continue
     const lifted = moving && (i === (panel.source ?? fx?.from) || (swapping && i === fx.to))
     if (lifted || !item || (saving && fx.from === i)) {
@@ -548,7 +551,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
     ctx.restore()
   }
   ctx.restore()
-  const current = point ?? (saving ? slots?.[fx.from] : undefined)
+  const current = point ?? (saving ? panel.preview?.point ?? slots?.[fx.from] : undefined)
   if (current && nav.focus === 'slots' && (fx?.kind !== 'save' || saving)) {
     largePoint(ctx, art, current, ms, nav, mode === 'floating' ? launchScale : 1)
   }
