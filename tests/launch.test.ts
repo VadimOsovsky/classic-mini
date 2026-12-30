@@ -21,7 +21,7 @@ const hooks = registerHooks({
           const art = { model, setLanguage(language) { this.language = language },
             previews: { pixel: { naturalWidth: 256, naturalHeight: 240 }, analog: { naturalWidth: 512, naturalHeight: 224 } },
             text: key => key, sprite(ctx, name) { ctx.canvas.sprites.push(name) }, animation(name) { return name },
-            fonts: { measure: () => 10, draw() {} },
+            fonts: { measure: () => 10, wrap: (_, text) => [text], lineHeight: () => 28, draw() {} },
             cover: () => ({ naturalWidth: 40, naturalHeight: 28 }) }
           const codes = model === 'nes' ? ['CLV-P-NAAAE', 'CLV-P-NABVE'] : ['CLV-P-HAAUJ', 'CLV-P-HABVJ']
           const games = codes.map(code => ({
@@ -1075,6 +1075,31 @@ test('START continues the floating point, B goes back to its card from another g
   assert.ok(!canvas.sprites.includes('smoke_64'))
 })
 
+test('delete dialog redraws on every animation frame even after idling at the trash', async t => {
+  storage.clear()
+  const { window, canvas, tick } = await open('trash-frames')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('famicom')
+  ws.receive('menu CLV-P-HABVJ')
+  await Promise.resolve()
+  ws.receive(slots(firstPoint, null, null, null))
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  for (const key of [707, 314, 704]) press(ws, key)
+  for (const key of [PAD_A, PAD_B]) {
+    now += 4000
+    tick(now)
+    press(ws, key)
+    for (let frame = 0; frame < 12; frame++) {
+      canvas.sprites.length = 0
+      tick(now + frame * 1000 / 60)
+      assert.ok(canvas.sprites.includes('icon_exclamation'), 'missing frame ' + frame)
+    }
+  }
+  assert.deepEqual(ws.sent, [])
+})
+
 test('lock, swap, and confirm trash by revision without launching the selected game', async t => {
   storage.clear()
   const { window, canvas } = await open('slot-edits')
@@ -1114,9 +1139,9 @@ test('lock, swap, and confirm trash by revision without launching the selected g
   assert.equal(ws.sent[3], 'resume famicom ' + game + ' 1 ' + swap.id + ' rgb')
 })
 
-test('the floating card only opens slots, saving waits for the server, then A/START resume', async t => {
+test('a save is visible before acknowledgement but A/START wait for the confirmed revision', async t => {
   storage.clear()
-  const { window, canvas, label } = await open('point-touch')
+  const { window, canvas, label, tick } = await open('point-touch')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
   const ws = sockets.at(-1)!
   ws.receive('famicom')
@@ -1134,14 +1159,26 @@ test('the floating card only opens slots, saving waits for the server, then A/ST
   press(ws, PAD_B)
   tap(canvas, 159, 588)
   tap(canvas, 1030, 540)
+  const now = performance.now()
+  function checkCards(ms: number) {
+    canvas.sprites.length = 0
+    tick(now + ms)
+    assert.equal(canvas.sprites.filter(name => name === 'resume_card_empty').length, 2)
+    assert.ok(canvas.sprites.includes('resume_card_active'))
+    assert.ok(!canvas.sprites.includes('resume_card_float'))
+  }
+  checkCards(120)
+  checkCards(1000)
   press(ws, PAD_A)
   press(ws, PAD_B)
   press(ws, 315)
   assert.deepEqual(ws.sent, ['save famicom CLV-P-HABVJ 3 -'])
   ws.receive(slots(firstPoint, null, null, newPoint))
+  checkCards(1100)
   press(ws, 315)
   assert.equal(ws.sent.length, 1)
   ws.receive('point -')
+  checkCards(1200)
   assert.equal(ws.sent.length, 1)
   assert.deepEqual(saved().history, {})
   press(ws, 315)

@@ -407,7 +407,8 @@ function request(command: MenuCommand) {
     })
     return
   }
-  if (command.type === 'lock' && (mode !== 'menu' || preview !== null || socket?.readyState !== WebSocket.OPEN)) {
+  if ((command.type === 'lock' || command.type === 'save') &&
+      (mode !== 'menu' || preview !== null || socket?.readyState !== WebSocket.OPEN)) {
     menu.failed()
     if (mode === 'menu' && preview === null) launchError('not-ready')
     return
@@ -461,8 +462,8 @@ function request(command: MenuCommand) {
       menu.setSlots()
     }
   } else {
-    // Keep the floating point until the server confirms the save. While a
-    // command is in flight, further gamepad and touch input cannot repeat it.
+    // Keep the original point for rollback. The preview has no revision
+    // and must not accept another command before confirmation.
     if (edit && 'slot' in command) {
       menu.savePending = true
       editing = { ack: `edited ${code} ${action} ${command.id}`, click: action !== 'lock' }
@@ -632,7 +633,7 @@ function connect() {
       return
     }
     if (data.startsWith('slots ')) {
-      const result = parseSlots(data)
+      const result = parseSlots(data, suspended)
       if (!result) return
       masks[result.code] = slotMask(result.slots)
       menu?.setMasks(masks)

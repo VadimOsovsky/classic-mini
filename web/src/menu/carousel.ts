@@ -134,6 +134,7 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
                              ms: number, resumeProgress = 0, pointFocused = false, saved?: Slots) {
   const { games, index } = nav
   if (saved) games[index].saveMask = slotMask(saved)
+  const landed = nav.panel.landedSlot(ms)
   const titleY = nav.layout.titleY - 52 * resumeProgress
   const { stride, cardLift } = nav.layout
   const cardY = nav.layout.cardY - cardLift * resumeProgress
@@ -149,14 +150,15 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
     const slot = wrap(i, games.length)
     const x = cx + (i - center) * stride
     const game = games[slot]
-    card(ctx, art, game, nav.layout, x, cardY, nav.cardAlpha(slot, ms), game.saveMask ?? 0,
+    const pending = slot === index && landed !== undefined ? 1 << landed : 0
+    card(ctx, art, game, nav.layout, x, cardY, nav.cardAlpha(slot, ms), (game.saveMask ?? 0) | pending,
       game.code === nav.pointCode, showCursor && i === index)
   }
   if (showCursor) {
     const frame = nav.cursorFrame(ms)
     cardCursor(ctx, art, nav.layout, frame.x, frame.y, frame.width, frame.height)
   }
-  if (nav.focus === 'slots' && nav.panel.mode === 'list' && games[index].saveCount > 0) {
+  if (nav.focus === 'slots' && (nav.panel.mode === 'list' || landed !== undefined) && games[index].saveCount > 0) {
     backupWarning(ctx, art, games[index], cx + nav.offset * stride, cardY)
   }
 

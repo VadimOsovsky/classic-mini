@@ -26,10 +26,12 @@ const validImage = (value: string) => value === '-' ||
   (typeof value === 'string' && value.length % 4 === 0 && /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value))
 
 // Loading a thumbnail is independent of the menu's fade and input handling.
-function decode(png: string) {
+function decode(png: string, current?: HTMLImageElement) {
   if (png === '-') return
+  const src = 'data:image/png;base64,' + png
+  if (current?.src === src) return current
   const image = new Image()
-  image.src = 'data:image/png;base64,' + png
+  image.src = src
   return image
 }
 
@@ -40,7 +42,7 @@ export function parsePoint(message: string): SuspendPoint | null | undefined {
   return { code: match[1], seconds: Number(match[2]), image: decode(match[3]), since: performance.now() }
 }
 
-export function parseSlots(message: string): { code: string, slots: Slots } | undefined {
+export function parseSlots(message: string, point?: SuspendPoint): { code: string, slots: Slots } | undefined {
   const match = /^slots (CLV-P-[A-Z0-9]{5}) (\[.*\])$/.exec(message)
   if (!match) return
   let items: unknown
@@ -52,8 +54,9 @@ export function parseSlots(message: string): { code: string, slots: Slots } | un
         ('locked' in item && typeof item.locked !== 'boolean') ||
         !validTime(item.seconds) || !validImage(item.image)) return
   }
+  const current = point?.code === match[1] ? point.image : undefined
   const slots = items.map(item => item && {
-    id: item.id, seconds: item.seconds, image: decode(item.image), locked: item.locked ?? false,
+    id: item.id, seconds: item.seconds, image: decode(item.image, current), locked: item.locked ?? false,
   })
   return { code: match[1], slots }
 }
@@ -226,7 +229,7 @@ function drawLock(ctx: Context, art: Art, { locked, x, y, scale }: LockIcon) {
     48 * scale, 51 * scale)
 }
 
-function savedCard(ctx: Context, art: Art, point: SavedPoint, i: number,
+function savedCard(ctx: Context, art: Art, point: Omit<SavedPoint, 'id'>, i: number,
                    panel: SlotPanel, ms: number, active = false, raised = false, overlay?: LockIcon[]) {
   const motion = panel.locks.get(i)
   const age = ms - (motion?.at ?? -Infinity)
@@ -359,7 +362,7 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   if (holding) cy += 80 + 20 * panel.holdProgress
   else if (releasing) cy += (80 + 20 * fx.progress) * (1 - outSine(age / 200))
   else if (bouncing) cy += (540 - 126 - floatingY) * (age < 100 ? inExpo(age / 100) : 1 - outSine((age - 100) / 200))
-  else if (saving) cy = mix(floatingY + (fx.card ? 100 : 0), 540, outSine(age / (fx.card ? 20 : 100)))
+  else if (saving) cy = mix(floatingY + (fx.card ? 100 : 0), 540, outSine(age / panel.saveDropMs))
   else cy += dy
   ctx.save()
   ctx.translate(Math.round(cx), Math.round(cy))
@@ -425,10 +428,14 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
 
 function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawBox: typeof box) {
   const { panel, layout } = nav
+  // Start just below the viewport. If cancelled mid-slide, return from
+  // the current position instead of jumping to the centre first.
   const open = panel.mode === 'confirm'
-  const t = open ? outExpo((ms - panel.dialogAt) / 200) : 1 - inExpo((ms - panel.dialogOutAt) / 200)
+  const entered = outSine(((open ? ms : panel.dialogOutAt) - panel.dialogAt) / 200)
+  const progress = open ? entered : entered * outSine(1 - (ms - panel.dialogOutAt) / 200)
+  const hiddenY = layout.height + 374 / 2 + 12
   ctx.save()
-  ctx.translate(640, layout.centerY + Math.round(layout.height * (1 - t)))
+  ctx.translate(640, Math.round(mix(hiddenY, layout.centerY, progress)))
   drawBox(ctx, art, 646, 374)
   art.sprite(ctx, 'icon_exclamation', -36, -168, 72, 72)
   const text = local(art, 'sys_resume_1_select_delete_dialog_Confitm',
@@ -451,7 +458,9 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
                           point: SuspendPoint | undefined, slots: Slots | undefined,
                           drawHints: typeof help, drawBox: typeof box, launchScale = 1) {
   const { panel } = nav
-  const { mode, slot, effect: fx } = panel
+  const { slot, effect: fx } = panel
+  const landed = panel.landedSlot(ms)
+  const mode = landed === undefined ? panel.mode : 'list'
   const age = ms - (fx?.at ?? -Infinity)
   const returning = fx?.kind === 'return'
   const swapping = fx?.kind === 'moveSlot'
@@ -459,7 +468,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   const settle = returning ? 50 : swapping ? (fx.other ? 230 : 90) : deleting ? 1100 : 0
   const moving = mode === 'move' || mode === 'confirm' || age < settle
   const shift = moving ? clamp((ms - panel.moveAt) / 80) : settle ? 1 - clamp((age - settle) / 80) : 0
-  const saving = fx?.kind === 'save' && age < (fx.card ? 20 : 100)
+  const saving = fx?.kind === 'save' && age < panel.saveDropMs
   // Keep the entire tray, including the floating card, anchored to the bottom.
   ctx.save()
   ctx.translate(0, nav.layout.extra)
@@ -467,7 +476,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   ctx.translate(0, Math.round(720 * (1 - resume)))
   art.sprite(ctx, 'resumebg', -2, 369, 1284, 354)
   art.sprite(ctx, 'resumebg_tail', 592 + nav.offset * nav.layout.stride, 324, 96, 54)
-  if (!point) {
+  if (!point || landed !== undefined) {
     const title = local(art, 'sys_resume_Title', 'Suspend Point List')
     const x = 640 - (76 + art.fonts.measure('l', title)) / 2
     art.sprite(ctx, 'icon_Resume', x, 366, 72, 72)
@@ -483,7 +492,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   for (let i = 0; i < 4; i++) {
     const cx = slotX(i)
     art.sprite(ctx, 'icon_numer_' + (i + 1), cx - 144, 456, 39, 39)
-    const item = slots?.[i]
+    const item = i === landed ? point : slots?.[i]
     if (expanding && i === slot) continue
     const lifted = moving && (i === (panel.source ?? fx?.from) || (swapping && i === fx.to))
     if (lifted || !item || (saving && fx.from === i)) {

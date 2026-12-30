@@ -279,7 +279,8 @@ export class Menu {
         }
       }
       // Idle animation is authored at 30 Hz. Skip identical frames in menus.
-      const moving = ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt, nav.slotAt, panel?.start ?? -Infinity) + 320
+      const moving = ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt, nav.slotAt, panel?.start ?? -Infinity,
+        nav.panel.dialogAt, nav.panel.dialogOutAt, nav.panel.effect?.at ?? -Infinity) + 320
       const fading = ms < nav.sortAt + 2050 || (nav.focus === 'slots' && ms < nav.focusAt + 3050)
       this.refreshAt = this.launch || moving || fading ||
         ms < nav.panel.lockUntil || panel?.transitioning(ms) ? ms : ms + 1000 / 30 - 2

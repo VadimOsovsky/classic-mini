@@ -497,6 +497,42 @@ test('an occupied slot uses its screenshot and a single cursor on the point', ()
   assert.deepEqual(images.at(-1), ['thumbnail', -81, -73])
 })
 
+test('a save lands without waiting for MiSTer, with rollback and no provisional revision', () => {
+  for (const overwrite of [false, true]) {
+    const { ctx, nav, art, sprites, images } = scene()
+    const picture = code => ({ code, naturalWidth: 256, naturalHeight: 224 })
+    const point = { code: nav.games[0].code, since: 0, seconds: 61, image: picture('new') }
+    const previous = overwrite ? { id: '0123456789abcdef', seconds: 2, image: picture('old') } : null
+    nav.setSlots([previous, null, null, null], true)
+    nav.input('↓', true, 0)
+    nav.input('↓', false, 1)
+    const times: string[] = []
+    art.fonts.draw = (_, size, text) => { if (size === 's' && /^\d+:/.test(text)) times.push(text) }
+    function frame(ms) {
+      sprites.length = images.length = times.length = 0
+      return drawHome(ctx, art, nav, ms, 0, point)
+    }
+    assert.equal(nav.input('A', true, 500), overwrite ? 'push' : 'save')
+    if (overwrite) assert.equal(nav.tick(900), 'save')
+    const landing = overwrite ? 920 : 600
+    frame(landing - 1)
+    assert.deepEqual(images.at(-1), ['new', -80, -70])
+    for (const ms of [landing, landing + 250, landing + 1500]) {
+      assert.equal(frame(ms).length, 5)
+      assert.ok(images.some(([key, x, y]) => key === 'new' && x === -81 && y === -73))
+      assert.ok(times.includes('0:01:01'))
+      assert.equal(sprites.filter(([name]) => name === 'resume_card_empty').length, 3)
+      assert.ok(sprites.some(([name]) => name === 'icon_Resume_on_active.png'))
+      assert.equal(nav.slots[0], previous)
+    }
+    nav.panel.failed()
+    assert.equal(frame(landing + 1600).length, 4)
+    assert.deepEqual(images.at(-1), ['new', -80, -70])
+    assert.equal(times.includes('0:00:02'), overwrite)
+    assert.equal(sprites.some(([name]) => name === 'icon_Resume_on_active.png'), overwrite)
+  }
+})
+
 test('a floating point and an occupied slot keep separate screenshots during overwrite', () => {
   const { ctx, nav, art, sprites, images } = scene()
   const picture = code => ({ code, naturalWidth: 256, naturalHeight: 224 })

@@ -59,6 +59,15 @@ export class SlotPanel {
 
   get holdingKey() { return this.holding !== undefined }
 
+  get saveDropMs() { return this.effect?.card ? 20 : 100 }
+
+  // The card lands before MiSTer finishes writing. Only the renderer may
+  // use this position until the server supplies a real revision.
+  landedSlot(now: number) {
+    const fx = this.effect
+    if (this.hasPoint && fx?.kind === 'save' && now - fx.at >= this.saveDropMs) return fx.from
+  }
+
   private remember() {
     if (this.code && isSlot(this.slot)) this.cursors[this.code] = this.slot
   }
