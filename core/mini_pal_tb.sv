@@ -1,10 +1,11 @@
-// Check the pre-palette pause buffer and the full British PAL signal chain
+// Check the pre-palette pause buffer and both PAL signal chains
 // together. A 312-line raster contains an integral number of carrier cycles.
 // The same dots must therefore produce exactly the same decoded frame.
 module mini_pal_tb;
     reg clk=0, clk85=0, clk_video=0, reset=1, dot_ce=0;
     reg [8:0] cycle=0, scanline=0;
     reg hold_frame=0, premium=0;
+    reg junior=0;
     reg [8:0] live_dot=0;
     wire [8:0] held_dot;
     wire [8:0] dot = hold_frame ? held_dot : live_dot;
@@ -17,6 +18,7 @@ module mini_pal_tb;
     wire [7:0] r,g,b;
     pal_av av (
         .clk(clk), .clk85(clk85), .clk_video(clk_video), .reset(reset),
+        .junior(junior), .reload_count(5'd0),
         .dot_ce(dot_ce), .cycle(cycle), .scanline(scanline),
         .color(dot[5:0]), .emphasis(dot[8:6]), .premium(premium),
         .hue(8'd0), .sat(8'd128), .contrast(16'd2857),
@@ -47,7 +49,7 @@ module mini_pal_tb;
     endtask
     task row(input integer y);
         scanline = y == 311 ? 511 : y;
-        premium = y >= 120 && y < 240;
+        premium = junior || (y >= 120 && y < 240);
         for (integer x=0; x<341; x++) begin
             cycle=x;
             // Change all nine source bits while paused, including emphasis.
@@ -57,6 +59,7 @@ module mini_pal_tb;
         end
     endtask
     initial begin
+        junior=$test$plusargs("junior");
         repeat(32) tick;
         reset=0;
         for (integer frame=0; frame<2; frame++) begin
@@ -67,7 +70,7 @@ module mini_pal_tb;
             if (count != PIXELS || changed < PIXELS/2)
                 $fatal(1,"Expected a full non-uniform PAL frame, got %0d samples, %0d changes",count,changed);
         end
-        $display("PASS: %0d identical PAL samples on Mini pause, Budget and Premium",count);
+        $display("PASS: %0d identical samples on Mini pause, Dendy Junior=%b",count,junior);
         $finish;
     end
 endmodule

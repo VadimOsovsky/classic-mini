@@ -145,12 +145,13 @@
       dialog strong { flex: 1; margin: 0 12px; font-weight: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       dialog output { min-width: 7ch; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
       dialog section {
-        display: flex; overflow: hidden; overscroll-behavior: contain; container-type: size; touch-action: pinch-zoom;
+        display: flex; overflow: hidden; overscroll-behavior: contain; touch-action: none;
+        user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
       }
       dialog section > * { margin: auto; }
-      dialog section canvas { width: min(100cqw, 100cqh * var(--ratio)); flex: none; height: auto; transform-origin: top left; }
-      dialog section.zoom { overflow: auto; touch-action: auto; }
-      dialog section.zoom canvas { width: min(200cqw, 200cqh * var(--ratio)); }
+      dialog section canvas { flex: none; pointer-events: none; }
+      dialog section.zoom { cursor: grab; }
+      dialog section.zoom:active { cursor: grabbing; }
       @media (prefers-reduced-motion: no-preference) {
         dialog p:empty {
           width: 9px; height: 9px; color: #2bfffe; background: #0073ef;

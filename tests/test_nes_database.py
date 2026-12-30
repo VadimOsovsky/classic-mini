@@ -204,3 +204,32 @@ class IndependentCatalogue(unittest.IsolatedAsyncioTestCase):
                              ('manual', 'file:///etc/passwd'), ('romSha256', 'not-a-digest')]:
             with self.subTest(field=field), patch.dict(self.game, {field: value}), self.assertRaises(ValueError):
                 db.decode(self.raw())
+
+    async def test_famicom_catalogue_separates_disks_and_cartridges(self):
+        layout = self.lib / 'web/mini/famicom/layout.json'
+        layout.parent.mkdir(parents=True)
+        layout.write_text('{"sprites":{}}')
+        disk = dict(code='CLV-P-HXCBJ', name='Disk', hidden=False, rom='disk.fds',
+                    cover='disk.png', manual='/classic-mini/mini/manuals/disk.pdf')
+        cart = dict(disk, code='CLV-P-HXCAJ', name='Cartridge', rom='cart.nes')
+        raw = json.dumps(dict(version=2, games=[disk, cart])).encode()
+        with self.assertRaises(ValueError):
+            db.decode(raw, 'nes')
+        server = mini_assets.Assets(lambda: 'famicom', self.lib)
+        side = (b'\x01*NINTENDO-HVC*'.ljust(56, b'\x00') + b'\x02\x01\x03' + bytes(15) + b'\x04').ljust(65500, b'\0')
+        with patch.object(mini_usb, 'session', return_value=('1', 2)), \
+                patch.object(mini_usb, 'transfer', return_value=raw) as usb:
+            status, _, data = await server.request(mini_assets.PREFIX + 'famicom/menu.json', {})
+            self.assertEqual(status, 200)
+            self.assertEqual([g['disk'] for g in json.loads(data)['catalogue']], [True, False])
+            self.assertIsNone(nes_library.current(self.lib, 'nes'))
+            for card, content in [(cart, self.rom), (disk, side * 2)]:
+                usb.side_effect = [raw, content]
+                self.assertEqual(mini_usb.read_game('famicom', card['code'], False, self.lib,
+                                                    use_database=True), content)
+                self.assertIn('/var/lib/classic-mini/famicom/' + card['rom'], usb.call_args.args[1])
+            with self.assertRaises(ValueError):
+                mini_usb.disk_image(side + bytes(65500))
+            disk['rom'] = '/var/lib/classic-mini/nes/bad.nes'
+            with self.assertRaises(ValueError):
+                db.decode(json.dumps(dict(version=2, games=[disk])).encode(), 'famicom')

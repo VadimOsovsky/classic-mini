@@ -13,29 +13,33 @@ MANUAL = '/classic-mini/mini/manuals/'
 LIMIT = 2 * 1024 * 1024
 
 
-def decode(raw):
+def decode(raw, model='nes'):
     if len(raw) > LIMIT:
         raise ValueError('NES database too large')
     db = json.loads(raw)
     if not isinstance(db, dict) or db.get('version') not in (1, 2) or not isinstance(db.get('games'), list):
         raise ValueError('Unknown NES database format')
+    if model not in stock.MODELS or (model == 'famicom' and db['version'] != 2):
+        raise ValueError('Unexpected Mini model or version')
+    pattern = 'CLV-P-H[A-Z]{3}J' if model == 'famicom' else 'CLV-P-N[A-Z0-9]{4}'
     games = {}
     for game in db['games']:
         if not isinstance(game, dict) or type(game.get('hidden')) is not bool:
             raise ValueError('Expected a boolean hidden flag')
         code = game.get('code')
-        if not isinstance(code, str) or not re.fullmatch('CLV-P-N[A-Z0-9]{4}', code) or code in games:
+        if not isinstance(code, str) or not re.fullmatch(pattern, code) or code in games:
             raise ValueError('Invalid or duplicate NES code')
         if not isinstance(game.get('eu', {}), dict):
             raise ValueError('Invalid regional entry')
         games[code] = game
-    return nes_library.Library(games) if db['version'] == 2 else games
+    return nes_library.Library(games, model) if db['version'] == 2 else games
 
 
-def read():
+def read(model='nes'):
     # Older consoles have no database. Never treat a broken one as absent.
-    raw = mini_usb.transfer('nes', f'if test -e {FILE}; then head -c {LIMIT + 1} {FILE}; else printf missing; fi')
-    return None if raw == b'missing' else decode(raw)
+    path = f'{mini_usb.EXTRAS}/{model}/games.json'
+    raw = mini_usb.transfer(model, f'if test -e {path}; then head -c {LIMIT + 1} {path}; else printf missing; fi')
+    return None if raw == b'missing' else decode(raw, model)
 
 
 def source(game, key, expected, pal=False):

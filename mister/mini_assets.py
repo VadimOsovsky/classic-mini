@@ -66,7 +66,7 @@ def library_covers(library):
     names = list(paths)
     for start in range(0, len(names), 64):
         batch = names[start:start + 64]
-        data = mini_usb.transfer('nes', 'cd /; tar cf - -T -',
+        data = mini_usb.transfer(library.model, 'cd /; tar cf - -T -',
                                  ('\n'.join(batch) + '\n').encode(), timeout=45)
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as bundle:
             for item in bundle:
@@ -152,10 +152,11 @@ class Assets:
         nes_library.bind(self.lib, None)
 
     async def refresh(self, owner):
-        games = await asyncio.to_thread(nes_database.read)
-        if (self.lib / 'web/mini/nes/layout.json').exists() and not isinstance(games, nes_library.Library):
-            raise ValueError('Expected games.json v2 on NES Mini')
-        if self.current() != 'nes' or mini_usb.session('nes') != owner[1]:
+        model = owner[0]
+        games = await asyncio.to_thread(nes_database.read, model)
+        if (self.lib / 'web/mini' / model / 'layout.json').exists() and not isinstance(games, nes_library.Library):
+            raise ValueError('Expected games.json v2 on Mini')
+        if self.current() != model or mini_usb.session(model) != owner[1]:
             raise RuntimeError('Mini disconnected')
         if self.catalogue != owner or games != self.games or type(games) != type(self.games):
             self.clear()
@@ -170,14 +171,13 @@ class Assets:
             self.lock = asyncio.Lock()
         async with self.lock:
             owner = model, mini_usb.session(model)
-            layout = self.lib / 'web/mini/nes/layout.json'
-            if model == 'nes' and (path == 'nes/menu.json' or
-                                   (self.catalogue != owner and layout.exists())):
+            layout = self.lib / 'web/mini' / model / 'layout.json'
+            if path == model + '/menu.json' or (self.catalogue != owner and layout.exists()):
                 await self.refresh(owner)
             games = self.games if self.catalogue == owner else None
-            if path == 'nes/menu.json':
+            if path == model + '/menu.json':
                 base = (json.loads(layout.read_bytes()) if isinstance(games, nes_library.Library)
-                        else nes_database.menu_data(self.lib))
+                        else json.loads(layout.with_name('menu.json').read_bytes()))
                 menu = nes_database.visible(base, games)
                 if self.pack_id:
                     menu['coverPack'] = self.pack_id
@@ -205,7 +205,7 @@ class Assets:
             return None  # WebSocket handshake
         path = url[len(PREFIX):]
         model = self.current()
-        menu = model == 'nes' and path == 'nes/menu.json'
+        menu = model in stock.MODELS and path == model + '/menu.json'
         pack = model in stock.MODELS and self.pack_id and path == model + '/covers/' + self.pack_id
         if model not in stock.MODELS or not (menu or pack or path.endswith('.png')):
             return HTTPStatus.NOT_FOUND, [], b''

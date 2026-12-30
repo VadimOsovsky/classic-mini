@@ -1,6 +1,7 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { assetRoot } from '../connection.ts'
 import type { Menu } from './app.ts'
+import { ManualGestures } from './manualGestures.ts'
 import { manualFile, palBooklet, regionalManual, selectManualLanguage } from './manualLanguage.ts'
 import palManuals from './palManuals.json' with { type: 'json' }
 import { motionEnabled, slide } from './motion.ts'
@@ -47,7 +48,13 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   let closing = false
   let panel: Animation | undefined
   let sheet: HTMLCanvasElement | undefined
+  const gestures = new ManualGestures()
+  const events = new AbortController()
+  const { signal } = events
+  let ratio = 1
   let sheetMotion: Animation | undefined
+  let coast = 0
+  let sharpen = 0
   const editions: Record<string, { url: string }> = palManuals
   const pal = info.region === 'eu' ? editions[info.code] : undefined
   const base = info.europeanManuals === undefined ? info.code + '.pdf' : manualFile(info.manual)
@@ -55,29 +62,63 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     : pal ? new URL(pal.url).pathname.split('/').pop() : palBooklet(info, info.region, info.language)
   let usePal = !!booklet
 
-  function magnify(on: boolean) {
-    stage.classList.toggle('zoom', on)
-    zoom.ariaPressed = String(on)
-    stage.scrollTop = 0
-    stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2
+  function paint() {
+    if (!sheet) return
+    const { x, y, scale } = gestures.view
+    sheet.style.transform = `translate(${x}px, ${y}px) scale(${scale})`
+    if (zoom.ariaPressed !== String(gestures.zoomed)) {
+      stage.classList.toggle('zoom', gestures.zoomed)
+      zoom.ariaPressed = String(gestures.zoomed)
+    }
   }
 
-  function toggleZoom() {
-    if (!sheet || zoom.disabled) return
-    const on = !stage.classList.contains('zoom')
-    if (!motionEnabled()) return magnify(on)
-    // Lay out the real scroll area first, then interpolate from the visible
-    // sheet, including any pan or unfinished zoom.
-    const from = sheet.getBoundingClientRect()
+  function stopMotion(interrupt = false) {
+    cancelAnimationFrame(coast)
+    clearTimeout(sharpen)
+    // A touch can interrupt a zoom or page entry at any point.
+    if (interrupt && sheet && sheetMotion?.playState === 'running') {
+      const m = new DOMMatrix(getComputedStyle(sheet).transform)
+      gestures.view = gestures.bounded({ x: m.e, y: m.f, scale: m.a })
+    }
     sheetMotion?.cancel()
-    magnify(on)
-    const to = sheet.getBoundingClientRect()
-    if (!to.width || !from.width) return
-    const dx = from.left - to.left, dy = from.top - to.top
-    const ratio = from.width / to.width
-    sheetMotion = slide(sheet, t => ({
-      transform: `translate(${dx * (1 - t)}px, ${dy * (1 - t)}px) scale(${ratio + (1 - ratio) * t})`,
-    }))
+    sheetMotion = undefined
+  }
+
+  function settle(from?: string) {
+    if (!sheet) return
+    paint()
+    const transform = sheet.style.transform
+    if (from && from !== transform && motionEnabled()) {
+      sheetMotion = sheet.animate([{ transform: from }, { transform }],
+        { duration: 200, easing: 'cubic-bezier(.16, 1, .3, 1)' })
+    }
+    // Render once the fingers have stopped. Limit the backing store on tablets.
+    clearTimeout(sharpen)
+    if (!gestures.zoomed) return
+    sharpen = window.setTimeout(() => {
+      if (!sheet || !gestures.zoomed || rendering || number !== visiblePage || closing || closed) return
+      const longest = Math.max(gestures.width, gestures.height)
+      const pixels = longest * gestures.view.scale * window.devicePixelRatio
+      const limit = Math.min(4096, Math.sqrt(9_000_000 * Math.max(ratio, 1 / ratio)))
+      const target = Math.min(limit, Math.ceil(pixels / 512) * 512)
+      if (target > Math.max(sheet.width, sheet.height) * 1.1) void show(number, target)
+    }, 300)
+  }
+
+  function layout(reason: 'page' | 'resize' | 'detail') {
+    if (!sheet || !stage.clientWidth || !stage.clientHeight) return
+    // A detail render can finish in the middle of a new gesture.
+    if (reason !== 'detail') gestures.layout(stage.clientWidth, stage.clientHeight, ratio, reason === 'page')
+    sheet.style.width = gestures.width + 'px'
+    sheet.style.height = gestures.height + 'px'
+    if (gestures.active) paint()
+    else settle()
+  }
+
+  function cancelGesture() {
+    stopMotion()
+    gestures.cancel()
+    paint()
   }
 
   function failed(reason: unknown) {
@@ -100,10 +141,11 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     zoom.disabled = true
   }
 
-  async function show(pageNumber: number) {
-    if (closing || !pdf || pageNumber < 1 || pageNumber > pdf.numPages) return
+  async function show(pageNumber: number, resolution?: number) {
+    if (closed || closing || !pdf || pageNumber < 1 || pageNumber > pdf.numPages) return
     const current = ++version
     rendering?.cancel()
+    if (!resolution && gestures.active) cancelGesture()
     number = pageNumber
     prev.disabled = number === 1
     next.disabled = number === pdf.numPages
@@ -114,10 +156,9 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       // Keep just the visible sheet and the one being drawn in memory.
       const canvas = document.createElement('canvas')
       const size = page.getViewport({ scale: 1 })
-      const viewport = page.getViewport({ scale: 2048 / Math.max(size.width, size.height) })
+      const viewport = page.getViewport({ scale: (resolution ?? 2048) / Math.max(size.width, size.height) })
       canvas.width = Math.ceil(viewport.width)
       canvas.height = Math.ceil(viewport.height)
-      canvas.style.setProperty('--ratio', String(canvas.width / canvas.height))
       layers ??= pdf.getOptionalContentConfig().then(config => {
         selectManualLanguage(config, info.language)
         return config
@@ -130,26 +171,37 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       }
       if (current !== version) return
       rendering = undefined
-      sheetMotion?.cancel()
+      const previous = sheet
+      if (resolution && !gestures.zoomed) return
+      if (!resolution) cancelGesture()
       sheet = canvas
       stage.replaceChildren(status, canvas)
+      // Release the previous bitmap immediately on memory-limited tablets.
+      if (previous) previous.width = 0
+      if (resolution) return layout('detail')
+      ratio = size.width / size.height
       status.hidden = true
       zoom.disabled = false
-      magnify(stage.classList.contains('zoom'))
+      layout('page')
       const direction = visiblePage ? Math.sign(number - visiblePage) : 0
       visiblePage = number
+      const transform = canvas.style.transform
       sheetMotion = slide(canvas, t => {
         const offset = 36 * (1 - t)
-        return { transform: direction ? `translateX(${direction * offset}px)` : `translateY(${offset}px)` }
+        return { transform: (direction ? `translateX(${direction * offset}px) ` : `translateY(${offset}px) `) + transform }
       })
     } catch (reason) {
-      if (current === version) failed(reason)
+      if (current !== version) return
+      rendering = undefined
+      if (!resolution) failed(reason)
+      else console.warn('Manual detail', info.code, reason)
     }
   }
 
   function dismiss() {
     if (closing) return
     closing = true
+    cancelGesture()
     version++
     rendering?.cancel()
     revealMenu()
@@ -163,12 +215,19 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   function input(button: string) {
     if (closing) return
     if (button === 'B') return dismiss()
-    if (button === 'A') return toggleZoom()
-    if (stage.classList.contains('zoom')) {
+    if (!sheet || zoom.disabled) return
+    if (button === 'A') {
+      cancelGesture()
+      gestures.toggle()
+      return settle(sheet.style.transform)
+    }
+    if (gestures.zoomed) {
       const x = button === '←' ? -1 : button === '→' ? 1 : 0
       const y = button === '↑' ? -1 : button === '↓' ? 1 : 0
-      stage.scrollBy(x * stage.clientWidth * 0.6, y * stage.clientHeight * 0.6)
-      return
+      if (!x && !y) return
+      cancelGesture()
+      gestures.pan(-x * stage.clientWidth * 0.6, -y * stage.clientHeight * 0.6)
+      return settle(sheet.style.transform)
     }
     if (button === '←') void show(number - 1)
     if (button === '→') void show(number + 1)
@@ -179,19 +238,80 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   next.onclick = () => void show(number + 1)
   zoom.onclick = () => input('A')
   dialog.oncancel = event => { event.preventDefault(); dismiss() }
-  let swipe: PointerEvent | undefined
-  stage.onpointerdown = event => {
-    swipe = event.isPrimary && !stage.classList.contains('zoom') ? event : undefined
+  let originX = 0, originY = 0
+  function contact(event: PointerEvent) {
+    return { x: event.clientX - originX, y: event.clientY - originY, time: event.timeStamp }
   }
-  stage.onpointerup = event => {
-    if (!swipe || swipe.pointerId !== event.pointerId) return
-    const dx = event.clientX - swipe.clientX
-    const dy = event.clientY - swipe.clientY
-    swipe = undefined
-    if (Math.abs(dx) > Math.max(40, Math.abs(dy))) input(dx < 0 ? '→' : '←')
+
+  function glide(vx: number, vy: number) {
+    let last = performance.now()
+    function tick(now: number) {
+      const dt = Math.max(0, now - last)
+      last = now
+      const decay = Math.exp(-dt / 170)
+      const { x, y } = gestures.view
+      gestures.pan(vx * 170 * (1 - decay), vy * 170 * (1 - decay))
+      vx = gestures.view.x === x && dt ? 0 : vx * decay
+      vy = gestures.view.y === y && dt ? 0 : vy * decay
+      paint()
+      if (Math.hypot(vx, vy) > 0.02) coast = requestAnimationFrame(tick)
+    }
+    coast = requestAnimationFrame(tick)
   }
+
+  stage.addEventListener('pointerdown', event => {
+    if (closing || !sheet || zoom.disabled || event.button !== 0) return
+    if (!gestures.active) {
+      stopMotion(true)
+      const rect = stage.getBoundingClientRect()
+      originX = rect.left + rect.width / 2
+      originY = rect.top + rect.height / 2
+    }
+    stage.setPointerCapture(event.pointerId)
+    gestures.down(event.pointerId, contact(event))
+    paint()
+  }, { signal })
+  stage.addEventListener('pointermove', event => {
+    if (!gestures.active) return
+    gestures.move(event.pointerId, contact(event))
+    paint()
+  }, { signal })
+  stage.addEventListener('pointerup', event => {
+    if (!sheet || !gestures.has(event.pointerId)) return
+    const result = gestures.up(event.pointerId, contact(event))
+    if (gestures.active) return paint()
+    settle(sheet.style.transform)
+    if (result?.turn) void show(number + result.turn)
+    else if (result?.velocity && motionEnabled()) glide(result.velocity.x, result.velocity.y)
+  }, { signal })
+  stage.addEventListener('pointercancel', cancelGesture, { signal })
+  stage.addEventListener('lostpointercapture', event => {
+    // Implicit release after pointerup must not cancel the other finger.
+    if (gestures.has(event.pointerId)) cancelGesture()
+  }, { signal })
+  stage.addEventListener('wheel', event => {
+    if (closing || !sheet || zoom.disabled || gestures.active) return
+    event.preventDefault()
+    cancelGesture()
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1
+    if (event.ctrlKey) {
+      const rect = stage.getBoundingClientRect()
+      gestures.zoom(gestures.view.scale * Math.exp(-event.deltaY * unit / 300), {
+        x: event.clientX - rect.left - rect.width / 2,
+        y: event.clientY - rect.top - rect.height / 2,
+      })
+    } else gestures.pan(-event.deltaX * unit, -event.deltaY * unit)
+    settle()
+  }, { signal, passive: false })
+  window.addEventListener('blur', cancelGesture, { signal })
+  const observer = new ResizeObserver(() => {
+    cancelGesture()
+    layout('resize')
+  })
   dialog.showModal()
-  magnify(false)
+  observer.observe(stage)
+  stage.classList.remove('zoom')
+  zoom.ariaPressed = 'false'
   // Hold the offscreen position until the reverse finish event closes the dialog.
   panel = slide(dialog, t => ({ transform: `translateY(${(t - 1) * 100}%)` }), 'both')
   // Loading the PDF engine must never delay booting the carousel.
@@ -213,19 +333,23 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     get closing() { return closing },
     close() {
       closed = true
+      observer.disconnect()
+      events.abort()
+      cancelGesture()
       dialog.close()
       if (panel) {
         panel.onfinish = null
         panel.cancel()
       }
-      sheetMotion?.cancel()
       version++
       rendering?.cancel()
       void loading?.destroy()
       exit.onclick = prev.onclick = next.onclick = zoom.onclick = null
-      stage.onpointerdown = stage.onpointerup = dialog.oncancel = null
+      dialog.oncancel = null
       status.hidden = false
       stage.replaceChildren(status)
+      if (sheet) sheet.width = 0
+      sheet = undefined
     },
   }
 }

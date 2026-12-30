@@ -1,4 +1,5 @@
 import asyncio
+import struct
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -220,6 +221,82 @@ class FeedEvents(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(tablet.CLIENTS)
 
 
+class ReceiverTests(unittest.TestCase):
+    def test_only_gamepad_interface_of_matching_receiver(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, vendor, product, label, axes, bus in [
+                ("event0", "2dc8", "3106", "8BitDo Receiver", "3003f", "0003"),
+                ("event1", "2dc8", "3106", "8BitDo Receiver", "1 0", "0003"),
+                ("event2", "2dc8", "3106", "Other controller", "3003f", "0003"),
+                ("event3", "2dc8", "ffff", "8BitDo Receiver", "3003f", "0003"),
+                ("event4", "ffff", "3106", "8BitDo Receiver", "3003f", "0003"),
+                ("event5", "057e", "2009", "Pro Controller", "3001b", "0003"),
+                ("event6", "057e", "2009", "Pro Controller", "3f", "0003"),  # IMU
+                ("event7", "057e", "2009", "Pro Controller", "3001b", "0005"),
+                ("event8", "057e", "2009", "Pro Controller", "invalid", "0003"),
+            ]:
+                device = root / name / "device"
+                (device / "id").mkdir(parents=True)
+                (device / "id/vendor").write_text(vendor)
+                (device / "id/product").write_text(product)
+                (device / "id/bustype").write_text(bus)
+                (device / "capabilities").mkdir()
+                (device / "capabilities/abs").write_text(axes)
+                (device / "device").mkdir()
+                (device / "product").write_text(label)
+            (root / "event9").mkdir()  # Disconnected while scanning.
+            self.assertEqual(list(mini.receiver_paths(root)),
+                             [Path("/dev/input/event0"), Path("/dev/input/event5")])
+
+    @patch.object(mini.fcntl, "ioctl")
+    def test_nso_famicom_snapshots_in_clovercon_order(self, ioctl):
+        for key, x, y, expected in [
+            (305, 0, 0, {304}), (304, 0, 0, {305}), (314, 0, 0, {314}),
+            (315, 0, 0, {315}), (310, -1, 0, {704}), (310, 1, 0, {705}),
+            (310, 0, -1, {706}), (310, 0, 1, {707}), (305, 1, -1, {304, 705, 706}),
+            (310, 0, 0, set()),
+        ]:
+            ioctl.side_effect = [(1 << key).to_bytes(96, "little"),
+                                 struct.pack("i20x", x), struct.pack("i20x", y)]
+            self.assertEqual(mini.receiver_buttons(9), expected)
+        self.assertEqual([call.args[1] for call in ioctl.call_args_list[-3:]],
+                         [0x80604518, 0x80184550, 0x80184551])
+
+    @patch.object(mini, "notify_tablet")
+    @patch.object(mini, "receiver_buttons")
+    @patch.object(mini, "receiver_paths")
+    def test_two_receivers_held_keys_unplug_and_reconnect(self, paths, buttons, notify):
+        first, second = Mock(), Mock()
+        paths.return_value = [first, second]
+        menus = [mini.MenuButtons(1), mini.MenuButtons(2)]
+        receivers = mini.Receivers(menus)
+
+        def poll(*snapshots):
+            buttons.side_effect = snapshots
+            for menu, keys in receivers.changes():
+                menu.update(keys, wireless=True)
+
+        buttons.side_effect = [{304}, set()]
+        receivers.scan(0)
+        poll({304}, set())
+        notify.assert_not_called()
+        poll(set(), {705})
+        poll({304}, {705})
+        menus[0].update({304})
+        poll(OSError(), {705})
+        first.open.return_value.close.assert_called_once()
+        menus[0].update(set())
+        buttons.side_effect = [set()]
+        receivers.scan(1)
+        poll({705}, {707})
+        receivers.close()
+        self.assertEqual([call.args[0] for call in notify.call_args_list], [
+            "key 2 705 1", "key 1 304 1", "key 1 304 0",
+            "key 1 707 1", "key 2 705 0", "key 1 707 0"])
+        self.assertFalse(receivers.devices)
+
+
 class InputTests(unittest.TestCase):
     def setUp(self):
         core = patch.object(mini, "CORE")
@@ -373,6 +450,48 @@ class InputTests(unittest.TestCase):
         self.assertTrue(mini.pads_ready("famicom", 3, pads))
         opened.return_value = False
         self.assertFalse(mini.pads_ready("famicom", 3, pads))
+
+    @patch.object(mini, "notify_tablet")
+    @patch.object(mini, "opened_by_mister", return_value=True)
+    @patch.object(mini, "receiver_buttons")
+    @patch.object(mini, "receiver_paths")
+    @patch.object(mini, "publish")
+    @patch.object(mini, "stop_process")
+    @patch.object(mini.subprocess, "Popen")
+    @patch.object(mini.select, "select")
+    @patch.object(mini.os, "read")
+    def test_wireless_menu_pause_and_no_duplicate_game_input(
+            self, read, select, popen, stop, publish, paths, buttons, opened, notify):
+        readers = [Mock() for _ in range(4)]
+        popen.side_effect = readers
+        read.side_effect = [READY, b"", READY, READY]
+        path = Mock()
+        paths.return_value = [path]
+        buttons.side_effect = [set(), {305}, {305, 315}, {315}, set(), {704}]
+        bridge = Mock(pid=100)
+        bridge.is_alive.side_effect = [True] * 7 + [False]
+        mini.CORE.read_text.return_value = "MENU"
+
+        def wait(streams, write, error, timeout):
+            step = select.call_count
+            if step == 1:
+                return streams, [], []
+            if step == 3:
+                mini.CORE.read_text.return_value = "NES"
+                mini.launch_pending.return_value = True
+            if step == 4:
+                mini.launch_pending.return_value = False
+            if step == 5:
+                mini.valid_paused.return_value = True
+            return [], [], []
+
+        select.side_effect = wait
+        with patch.object(mini, "attached", return_value=("1-1.1", "5")):
+            mini.forward_inputs(bridge, False, mini.Power())
+        self.assertEqual([call.args[0] for call in notify.call_args_list], [
+            "key 1 305 1", "key 1 305 0", "key 1 704 1", "key 1 704 0"])
+        self.assertEqual(path.open.return_value.close.call_count, 2)
+        self.assertFalse(self.reports(10))
 
     @patch.object(mini, "notify_tablet")
     @patch.object(mini, "opened_by_mister", return_value=True)

@@ -27,7 +27,8 @@ RESTORE_SETTLE = .12
 
 
 def resolve(model, code, games=GAMES, lib=LIB):
-    name, _, _ = mini_usb.entry(model, code, nes_pal.enabled(code, lib), lib)
+    pal = model == 'nes' and nes_pal.enabled(code, lib)
+    name, _, _ = mini_usb.entry(model, code, pal, lib)
     if name.endswith('.fds'):
         if (games / 'boot0.rom').stat().st_size != 8192:
             raise ValueError('Missing FDS BIOS')
@@ -38,7 +39,8 @@ def resolve(model, code, games=GAMES, lib=LIB):
 @asynccontextmanager
 async def cartridge(path, code):
     model = path.parent.name
-    data = await asyncio.to_thread(mini_usb.read_game, model, code, nes_pal.enabled(code), use_database=True)
+    pal = model == 'nes' and nes_pal.enabled(code)
+    data = await asyncio.to_thread(mini_usb.read_game, model, code, pal, use_database=True)
     if resolve(model, code) != path:
         raise RuntimeError('Mini game changed before launch')
     with mini_usb.staged(path, data):

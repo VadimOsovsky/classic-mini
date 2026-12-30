@@ -242,10 +242,10 @@ async def send_state(ws, queue=None):
             model = current()
             now = time.monotonic()
             changed = model != last
-            if changed and model == 'nes' and (ASSETS.lib / 'web/mini/nes/layout.json').exists():
+            if changed and model in ('nes', 'famicom') and (ASSETS.lib / 'web/mini' / model / 'layout.json').exists():
                 # Slot masks must use this console's PAL map before the first
                 # WebSocket message, even if the tablet still has cached art.
-                status, _, _ = await ASSETS.request(mini_assets.PREFIX + 'nes/menu.json', {})
+                status, _, _ = await ASSETS.request(mini_assets.PREFIX + model + '/menu.json', {})
                 if status != 200:
                     await ws.close(code=1013)
                     return

@@ -1,0 +1,31 @@
+AV region Dendy end 1219 frames 900
+AV mask $06=899 $1E=899
+AV backdrop $22=900
+AV DMC holds $30 for 851 frames
+AV DMC all frames=900 silenceFlag=900 bufferEmpty=900 bytesRemainingZero=900 held=900 match$4011=900
+AV DMC noise frames=133 silenceFlag=133 bufferEmpty=133 bytesRemainingZero=133 held=133 match$4011=133
+AV pulse duties 0,0,378,0 / 0,0,371,0
+AV noise 28 1
+AV noise 60 1
+AV noise 92 1
+AV noise 124 1
+AV noise 156 1
+AV noise 604 1
+AV noise 892 1
+AV noise 924 1
+AV noise 956 1
+AV noise 988 1
+AV noise 1020 1
+AV noise 1468 1
+AV noise 1564 121
+AV pulse 0 522
+AV pulse 2304 2
+AV pulse 2340 106
+AV pulse 2368 2
+AV pulse 2405 106
+AV pulse 2432 1
+AV pulse 2470 53
+AV pulse 2496 1
+AV pulse 2535 53
+AV pulse 2560 1
+AV pulse 2600 53

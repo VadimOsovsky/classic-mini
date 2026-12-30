@@ -22,8 +22,8 @@ WORLD_SHA = '0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea'
 
 
 def entry(model, code, pal, lib=stock.LIB):
-    library = nes_library.current(lib)
-    if model == 'nes' and library is not None:
+    library = nes_library.current(lib, model)
+    if library is not None:
         return library.entry(code, pal)
     if model == 'nes' and nes_pal.extra(code):
         region = 'eu' if pal else 'us'
@@ -82,16 +82,35 @@ def transfer(model, command, data=b'', timeout=5, *, owner=None):
     return result
 
 
+def disk_image(raw):
+    if len(raw) == 131016 and raw.startswith(b'FDS\x1a\x02'):
+        raw = raw[16:]
+    if len(raw) != 131000:
+        raise ValueError('Expected two disk sides')
+    for pos in (0, 65500):
+        side = raw[pos:pos + 65500]
+        if not side.startswith(b'\x01*NINTENDO-HVC*') or side[56] != 2 or not side[57]:
+            raise ValueError('Invalid disk side')
+        cursor = 58
+        for _ in range(side[57]):
+            if side[cursor:cursor + 1] != b'\x03' or side[cursor + 16:cursor + 17] != b'\x04':
+                raise ValueError('Invalid disk block')
+            cursor += 17 + int.from_bytes(side[cursor + 13:cursor + 15], 'little')
+        if cursor > len(side):
+            raise ValueError('Truncated disk side')
+    return raw
+
+
 def read_game(model, code, pal, lib=stock.LIB, *, use_database=False):
-    games = nes_library.current(lib) if model == 'nes' else None
-    if model == 'nes' and use_database:
+    games = nes_library.current(lib, model)
+    if use_database:
         if __package__:
             from . import nes_database
         else:
             import nes_database
         owner = session(model)
-        games = nes_database.read()
-        active = nes_library.current(lib)
+        games = nes_database.read(model)
+        active = nes_library.current(lib, model)
         if active is not None and (not isinstance(games, nes_library.Library) or games.get(code) != active.get(code)):
             raise ValueError('NES catalogue changed, refresh the menu')
     if isinstance(games, nes_library.Library):
@@ -103,9 +122,14 @@ def read_game(model, code, pal, lib=stock.LIB, *, use_database=False):
                 raise ValueError('Game unavailable in NES catalogue')
             source = nes_database.source(games[code], 'rom', source, pal)
     raw = transfer(model, f'test -f {source} && test ! -L {source} && test "$(wc -c < {source})" -le 1048576 && cat {source}')
-    if model == 'nes' and use_database and session(model) != owner:
+    if use_database and session(model) != owner:
         raise RuntimeError('NES reconnected during launch')
-    data = stock.qd_to_fds(raw) if source.endswith('.qd') else stock.cartridge(raw)
+    if source.endswith('.qd'):
+        data = stock.qd_to_fds(raw)
+    elif source.endswith('.fds'):
+        data = disk_image(raw)
+    else:
+        data = stock.cartridge(raw)
     if digest is not None and stock.sha(data) != digest:
         raise ValueError(f'Unexpected image for {name}')
     if not isinstance(games, nes_library.Library) and pal and code[6:] in nes_pal.SHARED and stock.sha(data[16:]) != nes_pal.SHARED[code[6:]]:

@@ -226,12 +226,130 @@ class UInput:
         os.close(self.fd)
 
 
-class Pad(UInput):
+class MenuButtons:
+    """A wired pad and a receiver can hold the same button for one player."""
+
     def __init__(self, player):
+        self.player = player
+        self.wired = set()
+        self.wireless = set()
+
+    def update(self, buttons, wireless=False):
+        before = self.wired | self.wireless
+        if wireless:
+            self.wireless = buttons
+        else:
+            self.wired = buttons.copy()
+        after = self.wired | self.wireless
+        for code in sorted(before - after):
+            notify_tablet(f"key {self.player} {code} 0")
+        for code in sorted(after - before):
+            notify_tablet(f"key {self.player} {code} 1")
+
+
+def receiver_paths(root=Path("/sys/class/input")):
+    # Switch mode has evdev but may have no joydev (js*) node on MiSTer.
+    for event in sorted(root.glob("event*")):
+        device = event / "device"
+        try:
+            vendor = (device / "id/vendor").read_text().strip()
+            if vendor not in ("2dc8", "057e"):
+                continue
+            product = (device / "id/product").read_text().strip()
+            if (vendor, product) == ("2dc8", "3106"):
+                if (device / "device/../product").read_text().strip() != "8BitDo Receiver":
+                    continue
+            elif (vendor, product) != ("057e", "2009"):
+                continue
+            if (device / "id/bustype").read_text().strip() != "0003":
+                continue
+            # Only the gamepad has both hat axes. Exclude the IMU, keyboard
+            # and mouse interfaces that share the same USB identifiers.
+            axes = (device / "capabilities/abs").read_text().split()
+            hats = (1 << HAT_X) | (1 << HAT_Y)
+            if axes and int(axes[-1], 16) & hats == hats:
+                yield Path("/dev/input") / event.name
+        except (OSError, ValueError):
+            continue
+
+
+def receiver_buttons(fd):
+    # MiSTer has EVIOCGRAB. Read snapshots without competing for its stream.
+    bits = int.from_bytes(fcntl.ioctl(fd, 0x80604518, bytes(96)), "little")  # EVIOCGKEY
+    # NSO Famicom A/B arrive as 305/304, the inverse of Clovercon.
+    buttons = {code for code, key in BUTTON_MAP.items() if bits & (1 << key)}
+    for axis, negative, positive in ((HAT_X, LEFT, RIGHT), (HAT_Y, UP, DOWN)):
+        data = fcntl.ioctl(fd, 0x80184540 + axis, bytes(24))  # EVIOCGABS
+        value = struct.unpack_from("i", data)[0]
+        if value:
+            buttons.add(negative if value < 0 else positive)
+    return buttons
+
+
+class Receivers:
+    """Poll up to two local 8BitDo receivers only while the tablet owns input."""
+
+    def __init__(self, menus):
+        self.menus = menus
+        self.devices = {}
+        self.scan_at = 0
+
+    def scan(self, now):
+        if now < self.scan_at:
+            return
+        self.scan_at = now + 1
+        for path in receiver_paths():
+            if path in self.devices:
+                continue
+            used = {menu for _, menu, _ in self.devices.values()}
+            menu = next((item for item in self.menus if item not in used), None)
+            if menu is None:
+                break
+            try:
+                stream = path.open("rb", buffering=0)
+            except OSError:
+                continue
+            try:
+                # Ignore buttons already held on entering MENU or pause.
+                blocked = receiver_buttons(stream)
+            except OSError:
+                stream.close()
+                continue
+            self.devices[path] = stream, menu, blocked
+            stamp(f"8BitDo Receiver {path} -> menu player {menu.player}")
+
+    def disconnect(self, path):
+        stream, menu, _ = self.devices.pop(path)
+        stream.close()
+        menu.update(set(), wireless=True)
+
+    def changes(self):
+        updates = []
+        for path, (stream, menu, blocked) in list(self.devices.items()):
+            try:
+                buttons = receiver_buttons(stream)
+            except OSError:
+                self.disconnect(path)
+                continue
+            blocked.intersection_update(buttons)
+            buttons -= blocked
+            if buttons != menu.wireless:
+                updates.append((menu, buttons))
+        return updates
+
+    def close(self):
+        for path in list(self.devices):
+            self.disconnect(path)
+        self.scan_at = 0
+
+
+class Pad(UInput):
+    def __init__(self, player, menu=None):
         super().__init__(f"Famicom Mini Pad {player}", 0x0104 + player,
                          BUTTON_MAP.values(), (HAT_X, HAT_Y))
         self.held = set()
         self.player = player
+        self.menu = menu or MenuButtons(player)
         self.target = None
 
     def event_path(self):
@@ -273,7 +391,7 @@ class Pad(UInput):
             else:
                 self.held.remove(code)
             if self.target == "menu":
-                notify_tablet(f"key {self.player} {code} {value}")
+                self.menu.update(self.held)
             elif code in BUTTON_MAP:
                 self.emit(EV_KEY, BUTTON_MAP[code], value)
             else:
@@ -640,15 +758,24 @@ def forward_inputs(bridge, debug, power):
     started = time.monotonic()
     recheck = True
 
-    controls = [Channel(f"Nintendo Clovercon - controller{n}", lambda n=n: Pad(n))
-                for n in (1, 2)] + [reset]
+    menus = [MenuButtons(1), MenuButtons(2)]
+    receivers = Receivers(menus)
+    controls = [Channel(f"Nintendo Clovercon - controller{menu.player}",
+                        lambda m=menu: Pad(m.player, m)) for menu in menus] + [reset]
     channels = controls + [switch]
 
-    def route(target):
+    def route(target, updates=()):
+        if target == "menu":
+            receivers.scan(time.monotonic())
+            for menu, buttons in updates:
+                menu.update(buttons, wireless=True)
+        else:
+            receivers.close()
         for channel in controls:
             if channel.device is not None:
                 channel.device.route(target)
 
+    check_at = 0
     try:
         while bridge.is_alive():
             now = time.monotonic()
@@ -660,14 +787,23 @@ def forward_inputs(bridge, debug, power):
                 if channel.reader is not None:
                     streams[channel.reader.stdout] = channel
             timeout = 0.025 if recheck else 0.25
+            if receivers.devices:
+                timeout = 0.012
             if reset.device is not None:
                 reset.device.tick(time.monotonic())
                 if reset.device.release_at is not None:
                     timeout = max(0, reset.device.release_at - time.monotonic())
             readable = select.select(list(streams), [], [], timeout)[0]
+            updates = receivers.changes()
+            # Reading pause ownership from /proc on every 12 ms sample is
+            # expensive. Revalidate on any input or the usual idle cadence.
+            if (receivers.devices and not (readable or updates or recheck)
+                    and time.monotonic() < check_at):
+                continue
+            check_at = time.monotonic() + 0.25
             # Check even on timeout so a held direction is released when
             # the core changes without any further physical button events.
-            route(input_target(active))
+            route(input_target(active), updates)
             for stream in readable:
                 channel = streams[stream]
                 chunk = os.read(stream.fileno(), 4096)

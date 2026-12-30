@@ -21,11 +21,12 @@ def bind(lib, games):
         _active.pop(lib, None)
 
 
-def current(lib=stock.LIB):
-    return _active.get(lib)
+def current(lib=stock.LIB, model='nes'):
+    games = _active.get(lib)
+    return games if games is not None and games.model == model else None
 
 
-def media(code, value, ext):
+def media(code, value, ext, model='nes'):
     if not isinstance(value, str):
         raise ValueError('Missing NES ' + ext)
     stock_dir = f'{stock.GAMES}/{code}/'
@@ -33,10 +34,11 @@ def media(code, value, ext):
         if value != stock_dir + code + '.' + ext and not (ext == 'png' and value == stock_dir + code + '_small.png'):
             raise ValueError('Unexpected factory path')
         return value
-    name = value.removeprefix(ROOT + '/')
+    root = '/var/lib/classic-mini/' + model
+    name = value.removeprefix(root + '/')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.' + ext, name):
         raise ValueError('Unsafe NES filename')
-    return ROOT + '/' + name
+    return root + '/' + name
 
 
 def manual(value):
@@ -66,21 +68,24 @@ def text(item, key, default=''):
 
 class Library(dict):
     """The keys are stable game IDs, independent of title, order and region."""
-    def __init__(self, games):
+    def __init__(self, games, model='nes'):
         super().__init__(games)
+        self.model = model
         self.cards = []
         self.covers = {}
         for index, (code, game) in enumerate(self.items()):
             if game['hidden']:
                 continue
             eu = game.get('eu', {})
+            if model == 'famicom' and eu:
+                raise ValueError('Famicom has no PAL region')
             name = text(game, 'name')
             players = game.get('players', 1)
             if type(players) is not int or players not in (1, 2, 3, 4):
                 raise ValueError('Invalid player count')
             if type(game.get('simultaneous', False)) is not bool or type(self.pal(code)) is not bool:
                 raise ValueError('Invalid simultaneous or pal flag')
-            self.entry(code, False)
+            filename, _, _ = self.entry(code, False)
             if self.pal(code):
                 self.entry(code, True)
             langs = eu.get('manuals', {})
@@ -93,7 +98,7 @@ class Library(dict):
                         players=players, simultaneous=game.get('simultaneous', False),
                         releaseDate=text(game, 'releaseDate'), publisher=text(game, 'publisher'),
                         copyright=text(game, 'copyright'), title=text(game, 'title', name.lower()),
-                        saveCount=game.get('saveCount', 0), disk=False, hidden=False,
+                        saveCount=game.get('saveCount', 0), disk=filename.endswith('.fds'), hidden=False,
                         europeanName=text(eu, 'name') if 'name' in eu else None,
                         europeanCover='cover' in eu, manual=manual(game['manual']) if 'manual' in game else None,
                         europeanManuals=links)
@@ -112,7 +117,7 @@ class Library(dict):
                     continue
                 if field == 'thumbnail' and field not in item:
                     field = 'cover'
-                self.covers['nes/' + path + '.png'] = (media(code, item.get(field), 'png'), digest(item, field))
+                self.covers[model + '/' + path + '.png'] = (media(code, item.get(field), 'png', model), digest(item, field))
         if not self.cards:
             raise ValueError('NES menu needs at least one visible game')
 
@@ -126,9 +131,16 @@ class Library(dict):
             raise ValueError('Unknown or hidden NES game')
         eu = game.get('eu', {})
         item = eu if pal and 'rom' in eu else game
-        name = item.get('file', code + (' - Game (Europe).nes' if item is eu else ' - Game.nes'))
+        rom = item.get('rom')
+        ext = 'nes'
+        if self.model == 'famicom' and isinstance(rom, str) and rom.endswith(('.qd', '.fds')):
+            ext = rom.rsplit('.', 1)[1]
+            if ext == 'qd' and not rom.startswith(stock.GAMES + '/'):
+                raise ValueError('Use FDS for additional disks')
+        suffix = 'nes' if ext == 'nes' else 'fds'
+        name = item.get('file', code + (' - Game (Europe).' if item is eu else ' - Game.') + suffix)
         if not isinstance(name, str) or not (
-                (code == 'CLV-P-NAAAE' and name == WORLD and item is game)
-                or re.fullmatch(code + r' - [a-zA-Z0-9 .()_-]{1,125}\.nes', name)):
+                (code in ('CLV-P-NAAAE', 'CLV-P-HAAAJ') and name == WORLD and item is game and ext == 'nes')
+                or re.fullmatch(code + r' - [a-zA-Z0-9 .()_-]{1,125}\.' + suffix, name)):
             raise ValueError('Invalid NES launch filename')
-        return name, media(code, item.get('rom'), 'nes'), digest(item, 'rom')
+        return name, media(code, rom, ext, self.model), digest(item, 'rom')

@@ -55,8 +55,9 @@ set_clock_uncertainty -from $pal_hdmi -to $pal_hdmi -add -setup 0.950
 iverilog -g2012 -s mini_frame_tb -o .import/mini-frame.vvp core/mini_frame.sv core/mini_frame_tb.sv
 vvp .import/mini-frame.vvp
 $rtl = '.import/mini-core/rtl'
-iverilog -g2012 -s mini_pal_tb -o .import/mini-pal.vvp core/mini_pal_tb.sv "$rtl/mini_frame.sv" "$rtl/pal_av.sv" "$rtl/pal_encoder.sv" "$rtl/pal_decoder.sv" "$rtl/composite_crop.sv"
+iverilog -g2012 -s mini_pal_tb -o .import/mini-pal.vvp core/mini_pal_tb.sv "$rtl/mini_frame.sv" "$rtl/pal_av.sv" "$rtl/pal_encoder.sv" "$rtl/pal_decoder.sv" "$rtl/dendy_board.sv" "$rtl/composite_crop.sv"
 vvp .import/mini-pal.vvp
+vvp .import/mini-pal.vvp +junior
 iverilog -g2012 -s mini_osd_tb -o .import/mini-osd.vvp .import/mini-core/sys/osd.v core/mini_osd_tb.sv
 vvp .import/mini-osd.vvp
 iverilog -g2012 -s mini_video_tb -o .import/mini-video.vvp .import/mini-core/rtl/mini_video.sv core/mini_video_tb.sv
@@ -72,6 +73,14 @@ pwsh -File .import/mini-core/tests/composite/run.ps1
 Для PAL AV используйте рабочую версию форка с `rtl/pal_av.sv`, `rtl/pal_encoder.sv` и `rtl/pal_decoder.sv`. При выборе AV загрузчик Mini по умолчанию передаёт Budget TV для обоих регионов NES. При выборе RGB он передаёт Off. Ручной запуск MiSTer без сохранённых настроек остаётся в RGB. В обычном ядре можно выбрать Premium TV с задержкой цветности на одну строку. Модель PAL основана на британской NES с Mitsumi. Величины выходных L1 и шунта оценочные.
 
 В режиме паузы PAL берёт из памяти кадра те же коды цвета и emphasis, что при включённой игре. Развёртка продолжает работать, включая чередование фаз. Для двух кодеров Y/C и PAL в сборке Mini экономятся три DSP-блока. Quartus реализует в логике адрес строки буфера и два умножения на фиксированный коэффициент в прежнем тракте NTSC. Коэффициент и округление сохранены.
+
+## Dendy Junior
+
+[Исследование цвета и звука MG-02](dendy-junior-av.md) объединяет сведения об IQ-180 и 1818P, ссылки на кадры с реальных приставок и расчёты для уровня 1-1 в Super Mario Bros. Их можно повторить по исходникам форка без сборки FPGA.
+
+Для нового региона Famicom используйте форк с `rtl/dendy_board.sv` и входом `junior` в `pal_av.sv`. В режиме `System Type = Dendy` ядро обрабатывает композитный AV модели MG-02 и декодирует цветность с задержкой на одну строку. В MGL отсутствуют команды изменения битов видеодекодера 82 и 81. Для аналогового выхода принято начальное положение **+7** по аналогии с PAL AV. Сверка геометрии и уровней сигнала с физической приставкой ещё нужна.
+
+В симуляции `+junior` при нулевой активности шины сравниваются отсчёты исходного и повторённого кадра. Буфер паузы хранит цвет и emphasis. Динамические наводки от обращений к памяти в буфер не записываются.
 
 ## Пропорции HDMI
 

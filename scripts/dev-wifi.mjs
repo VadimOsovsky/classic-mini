@@ -5,6 +5,7 @@ const host = process.env.CLASSIC_HOST ?? '192.168.0.110'
 const mister = process.env.MISTER_IP ?? '192.168.0.118'
 const server = await createServer({ server: { host, proxy: {
   '/classic-mini/mini/nes/menu.json': 'http://127.0.0.1:18196',
+  '/classic-mini/mini/famicom/menu.json': 'http://127.0.0.1:18196',
   '^/classic-mini/mini/(nes|famicom)/covers(-eu)?/': 'http://127.0.0.1:18196',
 } } })
 await server.listen()

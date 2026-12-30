@@ -13,7 +13,7 @@ const hooks = registerHooks({
         export function loadManual(file) {
           files.push(file)
           const failure = failures.get(file)
-          const page = { getViewport: () => ({width: 800, height: 600}), cleanup() {},
+          const page = { getViewport: ({ scale }) => ({width: 800 * scale, height: 600 * scale}), cleanup() {},
             render: () => ({ promise: failure === 'render' ? Promise.reject(Error('render')) : Promise.resolve(), cancel() {} }) }
           const pdf = { numPages: 3, getPage: async () => page, getOptionalContentConfig: async () => new Map() }
           const promise = failure === 'missing' ? Promise.reject(Error('404')) :
@@ -125,12 +125,16 @@ async function open(query: string) {
   })
   const fields: Record<string, { textContent?: string, onclick?: () => void }> = {}
   let zoomed = false
-  const stage = {
-    classList: { toggle(_: string, value: boolean) { zoomed = value }, contains: () => zoomed },
-    replaceChildren() {}, scrollBy() {},
-  }
+  const stage = Object.assign(new EventTarget(), {
+    classList: { toggle(_: string, value: boolean) { zoomed = value }, remove() { zoomed = false } },
+    clientWidth: 800, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 0, top: 64, width: 800, height: 600 }),
+    setPointerCapture() {},
+    sheet: undefined as HTMLCanvasElement | undefined,
+    replaceChildren(_: unknown, sheet?: HTMLCanvasElement) { this.sheet = sheet },
+  })
   const dialog = {
-    open: false, fields, get zoomed() { return zoomed },
+    open: false, fields, stage, get zoomed() { return zoomed },
     showModal() { assert.equal(this.open, false); this.open = true },
     close() { this.open = false },
     querySelector: (tag: string) => tag === 'section' ? stage : fields[tag] ??= {},
@@ -139,8 +143,10 @@ async function open(query: string) {
   Object.assign(globalThis, {
     window, WebSocket: Socket, Image: class {},
     ResizeObserver: class {
-      constructor(callback: typeof resize) { resize = callback }
-      observe() {}
+      callback: typeof resize
+      constructor(callback: typeof resize) { this.callback = callback }
+      observe(target: unknown) { if (target === canvas) resize = this.callback }
+      disconnect() {}
     },
     document: Object.assign(new EventTarget(), {
       baseURI: 'http://example.test/', hidden: false,
@@ -248,9 +254,9 @@ function press(ws: Socket, code: number) {
   ws.receive(`key 1 ${code} 0`)
 }
 
-function pointer(canvas: EventTarget, type: string, clientX: number, clientY: number) {
+function pointer(canvas: EventTarget, type: string, clientX: number, clientY: number, pointerId = 1) {
   canvas.dispatchEvent(Object.assign(new Event(type), {
-    pointerId: 1, isPrimary: true, button: 0, clientX, clientY,
+    pointerId, isPrimary: pointerId === 1, button: 0, clientX, clientY,
   }))
 }
 
@@ -1181,6 +1187,50 @@ test('manual follows the selection in the menu and for an unidentified game, nev
   pointer(canvas, 'pointerdown', 832, 60)
   ws.receive('menu')
   pointer(canvas, 'pointerup', 832, 60)
+  assert.ok(!dialog.open)
+  assert.deepEqual(ws.sent, [])
+})
+
+test('manual pinch, pan and edge swipe stay in the reader and release capture independently', async t => {
+  storage.clear()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { window, canvas, dialog } = await open('manual-gestures')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  tap(canvas, 832, 60)
+  await new Promise(resolve => setImmediate(resolve))
+  const { stage } = dialog
+  const page = () => dialog.fields.output.textContent
+  pointer(stage, 'pointerdown', 300, 364)
+  pointer(stage, 'pointerdown', 500, 364, 2)
+  pointer(stage, 'pointermove', 200, 364)
+  pointer(stage, 'pointermove', 600, 364, 2)
+  assert.ok(dialog.zoomed)
+  assert.equal(stage.sheet?.style.transform, 'translate(0px, 0px) scale(2)')
+  pointer(stage, 'pointerup', 200, 364)
+  pointer(stage, 'lostpointercapture', 200, 364)
+  pointer(stage, 'pointermove', 100, 464, 2)
+  pointer(stage, 'pointerup', 100, 464, 2)
+  assert.equal(stage.sheet?.style.transform, 'translate(-400px, 100px) scale(2)')
+  assert.equal(stage.sheet?.width, 2048)
+  t.mock.timers.tick(300)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(stage.sheet && stage.sheet.width >= 3200 && stage.sheet.width <= 4096)
+  assert.equal(stage.sheet?.style.transform, 'translate(-400px, 100px) scale(2)')
+  assert.equal(page(), '1 / 3')
+  pointer(stage, 'pointerdown', 420, 400)
+  pointer(stage, 'pointercancel', 300, 400)
+  pointer(stage, 'pointerup', 200, 400)
+  assert.equal(page(), '1 / 3')
+  pointer(stage, 'pointerdown', 420, 400)
+  pointer(stage, 'pointerup', 200, 400)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page(), '2 / 3')
+  assert.equal(stage.sheet?.style.transform, 'translate(400px, 300px) scale(2)')
+  press(ws, PAD_B)
   assert.ok(!dialog.open)
   assert.deepEqual(ws.sent, [])
 })
