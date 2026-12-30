@@ -1,9 +1,10 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { setImmediate } from 'node:timers/promises'
 
-test('preload waits for both regional cover sets and switching only reads decoded pairs', async t => {
+async function loadArt(t: TestContext) {
   const hooks = registerHooks({
     load(url, context, next) {
       if (url.endsWith('.png')) return { shortCircuit: true, format: 'module', source: 'export default import.meta.url' }
@@ -14,7 +15,28 @@ test('preload waits for both regional cover sets and switching only reads decode
     },
   })
   t.after(() => hooks.deregister())
-  const { preload } = await import('../web/src/menu/art.ts')
+  return import('../web/src/menu/art.ts')
+}
+
+const animationDir = 'assets/famicom/usr/share/clover-ui/resources/animation/'
+test('smoke and trash match every authored frame on a 60 Hz clock', { skip: !existsSync(animationDir) }, async t => {
+  const { preload } = await loadArt(t)
+  const animations = Object.fromEntries(['smoke_32', 'smoke_64', 'trash_in'].map(name =>
+    [name, JSON.parse(readFileSync(animationDir + name + '.spriteanim', 'utf8')).frames]))
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ catalogue: [], animations }))
+  Object.assign(globalThis, { Image: class { async decode() {} } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'Image'))
+  const { art } = await preload('famicom')
+  for (const [name, frames] of Object.entries(animations)) {
+    const ticks = name === 'trash_in' ? 2 : 1
+    for (let i = 0; i < frames.length * ticks; i++) {
+      assert.equal(art.animation(name, i * 1000 / 60), frames[Math.floor(i / ticks)][1], name + ' frame ' + i)
+    }
+  }
+})
+
+test('preload waits for both regional cover sets and switching only reads decoded pairs', async t => {
+  const { preload } = await loadArt(t)
   const catalogue = [
     { code: 'A', europeanCover: true }, { code: 'B' }, { code: 'C', europeanCover: true },
   ]

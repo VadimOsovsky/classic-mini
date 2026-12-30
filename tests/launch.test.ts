@@ -1171,6 +1171,46 @@ test('a temporary point restores its game, but START on Home starts a new game',
   assert.equal(ws.sent[3], 'resume famicom CLV-P-HABVJ 0 0123456789abcdef rgb')
 })
 
+for (const source of ['home', 'other', 'slots']) {
+  test('early point removal preserves all 18 smoke frames from ' + source, async t => {
+    storage.clear()
+    const { window, canvas, tick, reset } = await open('smoke-' + source)
+    Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+    t.after(() => {
+      window.dispatchEvent(new Event('pagehide'))
+      Reflect.deleteProperty(globalThis, 'matchMedia')
+    })
+    const ws = sockets.at(-1)!
+    ws.receive('famicom')
+    ws.receive('point CLV-P-HABVJ 7 -')
+    ws.receive('menu')
+    await Promise.resolve()
+    ws.receive(slots(firstPoint, null, null, null))
+    if (source === 'other') press(ws, 705)
+    if (source === 'slots') {
+      press(ws, 707)
+      press(ws, 707)
+    }
+    const start = Math.ceil(performance.now()) + 1000
+    t.mock.method(performance, 'now', () => start)
+    press(ws, PAD_A)
+    // tablet.py clears the point before announcing the new mode.
+    ws.receive('point -')
+    ws.receive('launching ' + canvas.name)
+    ws.receive('playing ' + canvas.name)
+    for (let frame = 0; frame < 18; frame++) {
+      canvas.sprites.length = 0
+      tick(start + frame * 1000 / 60)
+      assert.ok(canvas.sprites.includes(source === 'other' ? 'smoke_32' : 'smoke_64'), 'frame ' + frame)
+      assert.ok(reset.hidden)
+    }
+    canvas.sprites.length = 0
+    tick(start + 300)
+    assert.ok(!canvas.sprites.some(name => name.startsWith('smoke_')))
+    assert.ok(!reset.hidden)
+  })
+}
+
 test('START continues the floating point, B goes back to its card from another game', async t => {
   storage.clear()
   const { window, canvas, tick } = await open('floating-start')
@@ -1218,7 +1258,7 @@ test('delete dialog redraws on every animation frame even after idling at the tr
 
 test('lock, swap, and confirm trash by revision without launching the selected game', async t => {
   storage.clear()
-  const { window, canvas } = await open('slot-edits')
+  const { window, canvas, tick } = await open('slot-edits')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
   const ws = sockets.at(-1)!
   const game = 'CLV-P-HABVJ'
@@ -1242,15 +1282,32 @@ test('lock, swap, and confirm trash by revision without launching the selected g
   assert.equal(ws.sent.length, 2)
   pointer(canvas, 'pointerdown', 784, 492)
   buttons(PAD_A)
-  const originalNow = performance.now.bind(performance)
-  const clock = t.mock.method(performance, 'now', () => originalNow() + 300)
+  let now = Math.ceil(performance.now()) + 300
+  t.mock.method(performance, 'now', () => now)
   pointer(canvas, 'pointerup', 784, 492)
-  clock.mock.restore()
   assert.equal(ws.sent.length, 2)
   buttons(705, PAD_A)
   assert.equal(ws.sent[2], 'delete famicom ' + game + ' 0 ' + other.id)
   ws.receive(slots(null, swap, null, null))
   ws.receive('edited ' + game + ' delete ' + other.id)
+  for (let frame = 0; frame < 66; frame++) {
+    canvas.sprites.length = 0
+    tick(now + frame * 1000 / 60)
+    if (frame < 12) {
+      assert.ok(canvas.sprites.includes('resume_card_float'))
+      assert.ok(canvas.sprites.indexOf('trash_open') > canvas.sprites.lastIndexOf('resume_card'))
+    } else {
+      assert.ok(!canvas.sprites.includes('resume_card_float'))
+      assert.ok(canvas.sprites.includes('trash_in'))
+    }
+  }
+  now += 1099
+  buttons(PAD_B, 315)
+  assert.equal(ws.sent.length, 3)
+  now++
+  canvas.sprites.length = 0
+  tick(now)
+  assert.ok(!canvas.sprites.includes('trash_in'))
   press(ws, 315)
   assert.equal(ws.sent[3], 'resume famicom ' + game + ' 1 ' + swap.id + ' rgb')
 })

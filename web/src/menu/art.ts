@@ -180,7 +180,9 @@ async function assets(model: Model) {
     },
     animation(name, ms) {
       const frames = data.animations[name]
-      let at = ms % durations.get(name)!
+      // Repeated subtraction of 1000/60 can leave the previous sprite
+      // visible for an extra tick. Allow one nanosecond at the boundary.
+      let at = (ms + 1e-6) % durations.get(name)!
       for (const [duration, sprite] of frames) {
         if (at < duration) return sprite
         at -= duration

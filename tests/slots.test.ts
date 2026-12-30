@@ -104,8 +104,31 @@ function lockScene(locked: boolean, floating = false) {
     }
     return lock
   }
-  return { nav, frame }
+  return { nav, frame, point, ctx, art, sprites }
 }
+
+test('smoke stays at the live card position during transitions to the list and home', () => {
+  const { nav, frame, point, ctx, art, sprites } = lockScene(false, true)
+  const check = (at: number, x: number, y: number) => {
+    const erase = pointErasure(nav, point, at)
+    for (const age of [0, 100, 299]) {
+      erase(ctx, art, at + age)
+      const smoke = sprites.at(-1)
+      assert.equal(smoke.name, 'smoke_64')
+      assert.ok(Math.abs(smoke.x - x) < 0.001 && Math.abs(smoke.y - y) < 0.001)
+    }
+  }
+  nav.panel.press('↓', 1000)
+  frame(30)
+  const large = sprites.find(s => s.name === 'resume_card_float')
+  check(1030, large.x, large.y)
+  nav.panel.press('B', 1500)
+  nav.input('B', true, 2000)
+  drawPoint(ctx, art, point, 2030, nav, nav.slide(2030))
+  const home = sprites.find(s => s.name === 'resume_card_float_home')
+  // The home frame's centre sits five pixels above its node.
+  check(2030, home.x, home.y + 5)
+})
 
 test('the lock is above the cursor, switches at 100 ms and shrinks over the final 50 ms', () => {
   const { nav, frame } = lockScene(false)

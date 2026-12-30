@@ -8,6 +8,8 @@ type Effect = 'save' | 'bounce' | 'release' | 'moveSlot' | 'return' | 'delete'
 type LockMotion = { kind: 'toggle', at: number, locked: boolean } | { kind: 'shake', at: number }
 
 export const trash = 4
+// sys_resume_changemode.deleteAnimation: fall, wait, shrink, wait.
+export const deleteMs = 200 + 50 + 50 + 800
 export const slotX = (slot: number) => 250 + 260 * slot
 export const dragTarget = (slot: number) => slot === trash
   ? { x: 1106, y: 494, scale: 2 / 3 } : { x: slotX(slot) - 36, y: 520, scale: 1 }
@@ -48,6 +50,7 @@ export class SlotPanel {
   effect?: {
     kind: Effect, at: number, from: number, to: number,
     card?: SavedPoint, other?: SavedPoint, progress: number
+    fallFrom?: ReturnType<typeof dragTarget> & { openedAt: number }
   }
   private code = ''
   private hasPoint = false
@@ -181,16 +184,19 @@ export class SlotPanel {
     }
     this.effect = {
       kind, at, from, to, progress: this.holdProgress,
+      fallFrom: kind === 'delete' ? { ...this.position(at), openedAt: this.slotAt } : undefined,
       card: this.slots?.[from] ?? undefined, other: this.slots?.[to] ?? undefined,
     }
   }
 
-  private bouncing(now: number) {
-    return this.mode === 'floating' && this.effect?.kind === 'bounce' && now - this.effect.at < 300
+  private busy(now: number) {
+    const fx = this.effect
+    if (fx?.kind === 'delete') return now - fx.at < deleteMs
+    return this.mode === 'floating' && fx?.kind === 'bounce' && now - fx.at < 300
   }
 
   select(slot: number, now: number): SlotAction {
-    if (!this.slots || this.bouncing(now) || this.mode === 'empty' || this.mode === 'confirm' ||
+    if (!this.slots || this.busy(now) || this.mode === 'empty' || this.mode === 'confirm' ||
         (!isSlot(slot) && !(this.mode === 'move' && slot === trash))) return
     if (this.mode === 'list' && !this.occupied(slot)) return 'empty'
     if (this.slot === slot) return
@@ -261,7 +267,7 @@ export class SlotPanel {
   }
 
   press(button: string, now: number, key = button, repeating = false): SlotAction {
-    if (this.bouncing(now)) return
+    if (this.busy(now)) return
     if (this.mode === 'confirm') return this.confirm(button, now, repeating)
     if (button === '←' || button === '→') return this.direction(button === '←' ? -1 : 1, now)
     if (this.mode === 'move') return this.drop(button, now)

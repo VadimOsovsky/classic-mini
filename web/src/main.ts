@@ -687,7 +687,9 @@ function connect() {
           clearError()
           menu.save()
         }
-        menu?.setPoint()
+        // MiSTer sends "point -" before "launching". Keep the outgoing
+        // scene intact until updateMenu applies the new state at black.
+        if (transition !== 'launch') menu?.setPoint()
         return
       }
       if (!next) return

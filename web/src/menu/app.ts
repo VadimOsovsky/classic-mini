@@ -3,6 +3,7 @@ import { menuLanguage, regionalTitle, returnToMenu, type Region } from './langua
 import { Navigation, type Action, type Selection } from './navigation.ts'
 import { drawHome, drawPlaying, drawReturnButton, entries, manualHit, pointHit, type Slots, type SuspendPoint } from './home.ts'
 import { pointErasure, slotTarget } from './suspend.ts'
+import { deleteMs } from './slots.ts'
 import { carouselHit, expandGame } from './carousel.ts'
 import { blackOutMs } from './motion.ts'
 import { Panel, type DisplayMode } from './panel.ts'
@@ -314,7 +315,7 @@ export class Menu {
       if (slots.mode === 'move' || slots.mode === 'confirm' ||
           ms < slots.slotAt + 300 || ms < slots.lockUntil ||
           (slots.mode === 'empty' && ms < nav.focusAt + 3000) ||
-          (slots.effect && ms < slots.effect.at + (slots.effect.kind === 'delete' ? 1180 : 320))) return
+          (slots.effect && ms < slots.effect.at + (slots.effect.kind === 'delete' ? deleteMs + 80 : 320))) return
     }
     return this.art.animation('cursor_thumbnails', ms)
   }

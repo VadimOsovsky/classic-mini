@@ -2,7 +2,7 @@ import { drawCursor } from './carousel.ts'
 import { assetRoot } from '../connection.ts'
 import type { Art } from './types.ts'
 import type { Navigation } from './navigation.ts'
-import { dragTarget, slotX, trash, type SlotPanel } from './slots.ts'
+import { deleteMs, dragTarget, slotX, trash, type SlotPanel } from './slots.ts'
 import type { help, box } from './home.ts'
 
 export interface SuspendPoint {
@@ -285,22 +285,37 @@ function wings(ctx: Context, art: Art, size: 'S' | 'M' | 'L', phase: number) {
   ctx.restore()
 }
 
-// effect_smoke runs once, at 3x scale, where the floating card was when
-// another game or a registered state was selected. M and L share a clip.
+// sys_home_floating_cards.erase samples getWorldPosition before stopping
+// the bob and hiding the card, even partway through a size change.
 export function pointErasure(nav: Navigation, point: SuspendPoint, start: number) {
   const small = point.code !== nav.games[nav.index].code
   const list = nav.focus === 'slots'
   if (list && small) return
-  const { dy } = hover(start - (list ? nav.panel.floatAt : point.since))
-  const x = list ? slotX(nav.panel.floatingSlot) : small ? 135 : homeX
-  const y = dy + (list ? floatingY + 40 : small ? 603 : homeY)
+  const { x, y } = list ? listPointPose(nav, start) : homePointPose(nav, point, start)
   const side = small ? 96 : 192
   return (ctx: Context, art: Art, ms: number) => {
-    const age = ms - start
-    if (age < 0 || age >= 300) return
+    const age = Math.max(0, ms - start)
+    if (age >= 300) return
     const frame = art.animation(small ? 'smoke_32' : 'smoke_64', age)
-    const offset = nav.layout.extra + (list ? 0 : nav.layout.pointOffset)
-    art.sprite(ctx, frame, x - side / 2, y + offset - side / 2, side, side)
+    art.sprite(ctx, frame, x - side / 2, y + nav.layout.extra - side / 2, side, side)
+  }
+}
+
+function homePointPose(nav: Navigation, point: SuspendPoint, ms: number) {
+  const returning = nav.previousFocus === 'slots' && nav.focus !== 'slots'
+  const { dy, flap } = hover(ms - (returning ? nav.focusAt : point.since))
+  if (point.code !== nav.games[nav.index].code) {
+    const t = nav.games[nav.previousIndex]?.code === point.code ? outExpo((ms - nav.movedAt) / 400) : 1
+    return { x: mix(homeX, 135, t), y: nav.layout.pointOffset + mix(homeY, 603, t) + dy,
+      scale: 1.5 - t / 2, flap }
+  }
+  const from = returning ? 1 - outExpo((ms - nav.focusAt) / 300) : 0
+  const size = returning ? 1 - outExpo((ms - nav.focusAt) / 400) : 0
+  const small = !returning && nav.previousIndex >= 0 ? 1 - outExpo((ms - nav.movedAt) / 400) : 0
+  return {
+    x: homeX + (slotX(nav.panel.floatingSlot) - 180) * from + 21 * size - 24 * small,
+    y: homeY + nav.layout.pointOffset * (1 - from) + (floatingY - 591) * from + 3 * size + 15 * small + dy,
+    scale: 1 + 0.2 * size - small / 3, flap,
   }
 }
 
@@ -308,44 +323,29 @@ export function pointErasure(nav: Navigation, point: SuspendPoint, start: number
 // a different game's point with a B shortcut (S), and the list (L).
 export function drawPoint(ctx: Context, art: Art, point: SuspendPoint, ms: number,
                           nav: Navigation, resume: number) {
-  const age = ms - point.since
-  const { panel } = nav
   const active = point.code === nav.games[nav.index].code
-  const inSlots = nav.focus === 'slots'
-  const returning = nav.previousFocus === 'slots' && !inSlots
-  const { dy, flap } = hover(returning ? ms - nav.focusAt : age)
+  if (active ? nav.focus === 'slots' : resume === 1) return
+  const { x, y, scale, flap } = homePointPose(nav, point, ms)
+  ctx.save()
+  ctx.translate(x, nav.layout.extra + y)
+  ctx.scale(scale, scale)
   if (!active) {
-    if (resume === 1) return
-    const t = nav.games[nav.previousIndex]?.code === point.code ? outExpo((ms - nav.movedAt) / 400) : 1
-    ctx.save()
     ctx.globalAlpha *= 1 - resume
-    ctx.translate(mix(homeX, 135, t), nav.layout.extra + nav.layout.pointOffset + mix(homeY, 603, t) + dy)
-    ctx.scale(1.5 - t / 2, 1.5 - t / 2)
     art.sprite(ctx, 'resume_card_float_mini', -57, -54, 114, 108)
     thumbnail(ctx, art, point.image, 'S')
     art.sprite(ctx, 'icon_resume_btn_B', 3, -58, 48, 48)
     wings(ctx, art, 'S', flap)
-    ctx.restore()
-  } else if (!inSlots) {
-    const from = returning ? 1 - outExpo((ms - nav.focusAt) / 300) : 0
-    const size = returning ? 1 - outExpo((ms - nav.focusAt) / 400) : 0
-    const small = !returning && nav.previousIndex >= 0 ? 1 - outExpo((ms - nav.movedAt) / 400) : 0
-    const scale = 1 + 0.2 * size - small / 3
-    ctx.save()
-    ctx.translate(homeX + (slotX(panel.floatingSlot) - 180) * from + 21 * size - 24 * small,
-      nav.layout.extra + homeY + nav.layout.pointOffset * (1 - from) + (floatingY - 591) * from + 3 * size + 15 * small + dy)
-    ctx.scale(scale, scale)
+  } else {
     art.sprite(ctx, 'resume_card_float_home', -81, -80, 162, 150)
     art.sprite(ctx, 'resume_card_active_home', -75, -74, 150, 138)
     thumbnail(ctx, art, point.image, 'M')
-    art.sprite(ctx, art.animation('resume_direction', age), -33, 29, 66, 66)
+    art.sprite(ctx, art.animation('resume_direction', ms - point.since), -33, 29, 66, 66)
     wings(ctx, art, 'M', flap)
-    ctx.restore()
   }
-  // With the list open the large card belongs below its modal dialog.
+  ctx.restore()
 }
 
-function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms: number, nav: Navigation, scale = 1) {
+function listPointPose(nav: Navigation, ms: number) {
   const { panel } = nav
   const active = panel.mode === 'floating'
   const fx = panel.effect
@@ -369,8 +369,13 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   else if (bouncing) cy += (540 - 126 - floatingY) * (age < 100 ? inExpo(age / 100) : 1 - outSine((age - 100) / 200))
   else if (saving) cy = mix(floatingY + (fx.card ? 100 : 0), 540, outSine(age / panel.saveDropMs))
   else cy += dy
+  return { x: cx, y: cy, flap, stopped, active, saving }
+}
+
+function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms: number, nav: Navigation, scale = 1) {
+  const { x, y, flap, stopped, active, saving } = listPointPose(nav, ms)
   ctx.save()
-  ctx.translate(cx, cy)
+  ctx.translate(x, y)
   if (scale !== 1) ctx.scale(scale, scale)
   art.sprite(ctx, 'resume_card_float', -102, -90, 204, 180)
   if (active) art.sprite(ctx, 'resume_card_active', -96, -84, 192, 168)
@@ -379,7 +384,7 @@ function largePoint(ctx: Context, art: Art, point: SuspendPoint | SavedPoint, ms
   if (active && !saving) drawCursor(ctx, art, 0, 0, 192, 168, true)
   if (active && !stopped && scale === 1) {
     registration(ctx, art)
-    arrows(ctx, art, ms - panel.floatAt, false)
+    arrows(ctx, art, ms - nav.panel.floatAt, false)
   }
   if (!saving) wings(ctx, art, 'L', active && !stopped ? flap : -1)
   ctx.restore()
@@ -396,14 +401,17 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
   const card = fx?.card ?? panel.slots?.[from]
   if (!card) return
   const to = deleting || dropping ? fx.to : slot
-  const opened = ms - panel.slotAt
+  const opened = ms - (fx?.fallFrom?.openedAt ?? panel.slotAt)
   const bin = deleting && age >= 200 ? art.animation('trash_in', Math.min(666, age - 200))
     : to === trash ? art.animation('trash_open', Math.min(199, opened))
     : panel.previousSlot === trash ? art.animation('trash_close', Math.min(299, opened)) : 'icon_trash_0'
   const size = deleting && age >= 200 ? 1.2 - 0.2 * clamp((age - 250) / 50) : 1
-  art.sprite(ctx, bin, 1158 - 48 * size, 588 - 72 * size, 96 * size, 144 * size)
-  if (deleting && age >= 200) return
-  const { x, y, scale } = deleting || dropping ? dragTarget(to) : panel.position(ms)
+  const drawBin = () => art.sprite(ctx, bin, 1158 - 48 * size, 588 - 72 * size, 96 * size, 144 * size)
+  // Clover raises the bin to z=30 above the falling card and keeps the
+  // card's floating frame enabled until the node disappears at impact.
+  if (deleting && age >= 200) return drawBin()
+  if (!deleting) drawBin()
+  const { x, y, scale } = fx?.fallFrom ?? (dropping ? dragTarget(to) : panel.position(ms))
   ctx.save()
   if (deleting) {
     const fall = 1 - Math.cos(clamp(age / 200) * Math.PI / 2)
@@ -422,8 +430,9 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
     ctx.scale(scale, scale)
     arrows(ctx, art, picking, true)
   }
-  savedCard(ctx, art, card, from, panel, ms, false, !dropping && !deleting)
+  savedCard(ctx, art, card, from, panel, ms, false, !dropping)
   ctx.restore()
+  if (deleting) drawBin()
 }
 
 function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawBox: typeof box) {
@@ -446,7 +455,7 @@ function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawB
   }
   for (const yes of [false, true]) {
     const x = yes ? 144 : -144
-    const focused = panel.confirmYes === yes
+    const focused = (panel.effect?.kind === 'delete' || panel.confirmYes) === yes
     const label = local(art, 'sys_resume_select_delete_dialog_cm_' + (yes ? 'Yes' : 'No'), yes ? 'Delete' : 'Cancel')
     art.sprite(ctx, focused ? 'btn_dialog_on' : 'btn_dialog_off', x - 120, 108, 240, 48)
     art.fonts.draw(ctx, 'm', label, x, 132, { ...centre, color: '#000', maxWidth: 216 })
@@ -465,7 +474,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   const returning = fx?.kind === 'return'
   const swapping = fx?.kind === 'moveSlot'
   const deleting = fx?.kind === 'delete'
-  const settle = returning ? 50 : swapping ? (fx.other ? 230 : 90) : deleting ? 1100 : 0
+  const settle = returning ? 50 : swapping ? (fx.other ? 230 : 90) : deleting ? deleteMs : 0
   const moving = mode === 'move' || mode === 'confirm' || age < settle
   const shift = moving ? clamp((ms - panel.moveAt) / 80) : settle ? 1 - clamp((age - settle) / 80) : 0
   const saving = fx?.kind === 'save' && age < panel.saveDropMs
