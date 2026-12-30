@@ -476,7 +476,7 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
         for model, suffix in [('nes', 'rf'), ('famicom', 'av')]:
             self.assertEqual(self.service.request(
                 f'launch {model} {self.code} {suffix}', model, self.changed, self.failed), 'unavailable')
-        for mode, option, position in [('rf', 'RF', '0'), ('av', 'Budget TV', '+10'), ('rgb', 'Off', '+8')]:
+        for mode, option, position in [('rf', 'RF', '+10'), ('av', 'Budget TV', '+10'), ('rgb', 'Off', '+8')]:
             xml = launcher.mgl_for(self.rom, mode)
             self.assertIn('"Savestates to SDCard" value="On"', xml)
             self.assertIn('linux/classic-mini/core/NES</rbf>', xml)
