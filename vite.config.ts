@@ -51,7 +51,8 @@ export default defineConfig(({ mode }) => ({
     mode === 'pages' && pagesFiles,
     mode === 'pages' && VitePWA({
       manifest: false, // Use the same static manifest as the local app.
-      registerType: 'autoUpdate',
+      // Let the new worker wait until open menus release their lazy PDF assets.
+      registerType: 'prompt',
       workbox: {
         cleanupOutdatedCaches: true,
         globPatterns: ['index.html', 'assets/**/*.{js,mjs,css,png,svg}', 'fonts/**/*.woff2',

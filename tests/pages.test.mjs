@@ -20,6 +20,17 @@ test('Pages installs and precaches the Classic Mini app in its own scope', () =>
   }
 })
 
+test('an open menu keeps its precached PDF reader until the session ends', () => {
+  const assets = readdirSync('dist/assets')
+  const reader = assets.find(file => /^pdf-.*\.js$/.test(file))
+  const decoder = assets.find(file => /^pdf\.worker\.min-.*\.mjs$/.test(file))
+  assert.ok(reader && decoder)
+  for (const file of [reader, decoder]) assert.ok(worker.includes('assets/' + file), file)
+  assert.ok(!/index-[\w-]+\.js/.test(read('assets/' + reader)), 'reader imports the menu bundle')
+  assert.ok(worker.includes('SKIP_WAITING'), 'activation must wait for existing clients to close')
+  assert.doesNotMatch(worker, /\.clientsClaim\(/)
+})
+
 test('Pages leaves console resources and commands on MiSTer', () => {
   assert.equal(existsSync('dist/mini'), false)
   assert.doesNotMatch(worker, /\/mini\/|\/ws\b/)

@@ -8,11 +8,17 @@ const hooks = registerHooks({
   load(url, context, next) {
     if (url.endsWith('/web/src/menu/pdf.ts')) {
       return { shortCircuit: true, format: 'module', source: `
-        export function loadManual(code) {
+        export const files = []
+        export const failures = new Map()
+        export function loadManual(file) {
+          files.push(file)
+          const failure = failures.get(file)
           const page = { getViewport: () => ({width: 800, height: 600}), cleanup() {},
-            render: () => ({ promise: Promise.resolve(), cancel() {} }) }
-          const pdf = { numPages: 3, getPage: async () => page }
-          return { promise: Promise.resolve(pdf), destroy() {} }
+            render: () => ({ promise: failure === 'render' ? Promise.reject(Error('render')) : Promise.resolve(), cancel() {} }) }
+          const pdf = { numPages: 3, getPage: async () => page, getOptionalContentConfig: async () => new Map() }
+          const promise = failure === 'missing' ? Promise.reject(Error('404')) :
+            failure instanceof Promise ? failure : Promise.resolve(pdf)
+          return { promise, destroy() {} }
         }` }
     }
     if (url.endsWith('/web/src/menu/art.ts')) {
@@ -810,6 +816,59 @@ test('manual keeps input during its slide out and a mode change cancels the pend
   ws.receive('off')
   assert.ok(!dialog.open)
   assert.equal(slides[1].onfinish, null)
+})
+
+test('European Mario manual falls back to Nintendo once, unless already closed', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ code: 'CLV-P-NAAAE', language: 'ru' }))
+  const { window, canvas, dialog } = await open('manual-pal')
+  const { files, failures } = await import('../web/src/menu/pdf.ts')
+  t.after(() => {
+    failures.clear()
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const read = async () => {
+    files.length = 0
+    tap(canvas, 832, 60)
+    await settle()
+    assert.ok(dialog.open)
+  }
+  const close = () => dialog.fields['#back'].onclick!()
+  const original = 'CLV-P-NAAAE.pdf'
+  await read()
+  assert.deepEqual(files, [original])
+  close()
+  ws.receive('region eu')
+  await read()
+  assert.equal(files.length, 1)
+  const pal = files[0]
+  assert.match(pal, /^smb1_manual_pal_[a-f0-9]{12}\.pdf$/)
+  assert.equal(dialog.fields.output.textContent, '1 / 3')
+  close()
+  for (const reason of ['missing', 'render']) {
+    failures.set(pal, reason)
+    await read()
+    assert.deepEqual(files, [pal, original])
+    assert.equal(dialog.fields.output.textContent, '1 / 3')
+    close()
+  }
+  const pending = Promise.withResolvers()
+  failures.set(pal, pending.promise)
+  await read()
+  close()
+  pending.reject(Error('cancelled'))
+  await settle()
+  assert.deepEqual(files, [pal])
+  assert.ok(!dialog.open)
+  press(ws, 705)
+  await read()
+  assert.deepEqual(files, ['CLV-P-NABVE.pdf'])
+  close()
 })
 
 test('manual follows the selection in the menu and for an unidentified game, never across RESET', async t => {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Мануалы NES Mini"
+  short_description: "Вёрстка, проверка и публикация PAL-мануалов Classic Mini"
+  default_prompt: "Используй $nes-mini-manuals для подготовки многоязычного руководства NES Mini по оригинальному буклету."

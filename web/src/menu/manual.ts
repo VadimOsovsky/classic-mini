@@ -1,5 +1,8 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import { assetRoot } from '../connection.ts'
 import type { Menu } from './app.ts'
+import { selectManualLanguage } from './manualLanguage.ts'
+import palManuals from './palManuals.json' with { type: 'json' }
 import { motionEnabled, slide } from './motion.ts'
 
 const labels = {
@@ -35,6 +38,7 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
   status.textContent = motionEnabled() ? '' : '…'
   let loading: PDFDocumentLoadingTask | undefined
   let pdf: PDFDocumentProxy | undefined
+  let layers: ReturnType<PDFDocumentProxy['getOptionalContentConfig']> | undefined
   let rendering: RenderTask | undefined
   let number = 0
   let visiblePage = 0
@@ -44,6 +48,9 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
   let panel: Animation | undefined
   let sheet: HTMLCanvasElement | undefined
   let sheetMotion: Animation | undefined
+  const editions: Record<string, { url: string }> = palManuals
+  const pal = info.region === 'eu' ? editions[info.code] : undefined
+  let usePal = !!pal
 
   function magnify(on: boolean) {
     stage.classList.toggle('zoom', on)
@@ -71,6 +78,18 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
   }
 
   function failed(reason: unknown) {
+    if (closed || closing) return
+    if (usePal) {
+      usePal = false
+      version++
+      void loading?.destroy()
+      pdf = layers = rendering = undefined
+      visiblePage = number = 0
+      prev.disabled = next.disabled = zoom.disabled = true
+      counter.textContent = ''
+      void openFile(info.code + '.pdf')
+      return
+    }
     console.warn('Manual', info.code, reason)
     status.hidden = false
     status.textContent = error
@@ -96,7 +115,11 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
       canvas.width = Math.ceil(viewport.width)
       canvas.height = Math.ceil(viewport.height)
       canvas.style.setProperty('--ratio', String(canvas.width / canvas.height))
-      rendering = page.render({ canvas, viewport })
+      layers ??= pdf.getOptionalContentConfig().then(config => {
+        selectManualLanguage(config, info.language)
+        return config
+      })
+      rendering = page.render({ canvas, viewport, optionalContentConfigPromise: layers })
       try {
         await rendering.promise
       } finally {
@@ -167,12 +190,16 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
   magnify(false)
   panel = slide(dialog, t => ({ transform: `translateY(${(t - 1) * 100}%)` }))
   // Loading the PDF engine must never delay booting the carousel.
-  void import('./pdf.ts').then(async ({ loadManual }) => {
-    if (closed || closing) return
-    loading = loadManual(info.code)
-    pdf = await loading.promise
-    if (!closed) await show(1)
-  }).catch(reason => { if (!closed && !closing) failed(reason) })
+  async function openFile(file: string) {
+    try {
+      const { loadManual } = await import('./pdf.ts')
+      if (closed || closing) return
+      loading = loadManual(file, assetRoot)
+      pdf = await loading.promise
+      if (!closed && !closing) await show(1)
+    } catch (reason) { failed(reason) }
+  }
+  void openFile(pal ? new URL(pal.url).pathname.split('/').pop()! : info.code + '.pdf')
 
   return {
     input,
