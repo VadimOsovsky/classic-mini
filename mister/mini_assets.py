@@ -114,6 +114,15 @@ def read_covers(model, manifest, games=None):
     return images
 
 
+def cover_pack_id(library):
+    # A previous download was verified by library_covers. Reuse it across
+    # power cycles only when every public image still has the same digest.
+    digests = {name: digest for name, (_, digest) in library.covers.items()}
+    if not all(digests.values()):
+        return secrets.token_hex(16)
+    return stock.sha(json.dumps(digests, sort_keys=True).encode())
+
+
 def cover_pack(model, covers):
     # Use browser-native FormData parsing. Only the public PNG names are sent.
     boundary = secrets.token_hex(16)
@@ -152,7 +161,7 @@ class Assets:
             self.clear()
             self.catalogue, self.games = owner, games
             if isinstance(games, nes_library.Library):
-                self.pack_id = secrets.token_hex(16)
+                self.pack_id = cover_pack_id(games)
             nes_library.bind(self.lib, games)
 
     async def get(self, model, path):

@@ -103,6 +103,21 @@ class IndependentCatalogue(unittest.IsolatedAsyncioTestCase):
     def raw(self):
         return json.dumps(dict(version=2, games=[self.game])).encode()
 
+    def test_only_fully_verified_covers_can_be_reused_after_power_off(self):
+        def pack_id():
+            return mini_assets.cover_pack_id(db.decode(self.raw()))
+
+        self.game['coverSha256'] = stock.sha(b'box')
+        self.assertNotEqual(pack_id(), pack_id())
+        self.game['eu']['coverSha256'] = stock.sha(b'pal')
+        original = pack_id()
+        self.game['name'] = 'Renamed'
+        self.assertEqual(original, pack_id())
+        self.game['eu']['coverSha256'] = stock.sha(b'replacement')
+        self.assertNotEqual(original, pack_id())
+        self.game['thumbnail'] = 'preview.png'
+        self.assertNotEqual(pack_id(), pack_id())
+
     async def test_cover_pack_is_complete_and_bound_to_the_usb_catalogue(self):
         from email.parser import BytesParser
         layout = self.lib / 'web/mini/nes/layout.json'

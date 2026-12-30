@@ -151,8 +151,8 @@ async function loadCovers(path: string, data: Directory) {
   return covers
 }
 
-// The service changes this identifier when the USB session or catalogue
-// changes. Older servers provide no identifier, so always reload their PNGs.
+// Only reuse the decoded set when the connected Mini confirms its identifier.
+// Older servers provide no identifier, so always reload their PNGs.
 let cached: { id: string, covers: Promise<Covers> } | undefined
 async function catalogue(model: Model, path: string) {
   const data = await bounded(loadCatalogue(model, path))
