@@ -1716,4 +1716,32 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
     await Promise.resolve()
     assert.deepEqual(starts.slice(before).map(s => s.name), ['boot', 'home'])
   })
+
+  await t.test('save clicks once on dispatch, including after a verified overwrite hold', () => {
+    const live = sockets.at(-1)!
+    for (const overwrite of [false, true]) {
+      live.receive('point CLV-P-HABVJ 108 -')
+      const current = slots(overwrite ? firstPoint : null, null, null, null)
+      live.receive(current)
+      press(live, 707)
+      if (overwrite) {
+        live.receive('key 1 304 1')
+        assert.equal(starts.at(-1)?.name, 'push')
+        tick(now + 420)
+        assert.equal(starts.at(-1)?.name, 'push')
+        live.receive(current)
+      }
+      const before = starts.length
+      if (overwrite) {
+        tick(now + 450)
+        live.receive('key 1 304 0')
+      } else press(live, PAD_A)
+      assert.equal(live.sent.at(-1), 'save famicom CLV-P-HABVJ 0 ' + (overwrite ? firstPoint.id : '-'))
+      assert.deepEqual(starts.slice(before), [{ name: 'click', when: context.currentTime, loop: false }])
+      tick(now + 1700)
+      live.receive(slots(newPoint, null, null, null))
+      live.receive('point -')
+      assert.equal(starts.length, before + 1)
+    }
+  })
 })

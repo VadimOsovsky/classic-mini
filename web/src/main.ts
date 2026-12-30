@@ -476,10 +476,11 @@ function request(command: MenuCommand) {
   }
   try {
     socket.send(message)
-    if (command.type === 'lock') sound(masks[code] & (16 << command.slot) ? 'unlock' : 'lock')
   } catch {
-    launchError(error)
+    return launchError(error)
   }
+  if (command.type === 'save') sound('click')
+  if (command.type === 'lock') sound(masks[code] & (16 << command.slot) ? 'unlock' : 'lock')
 }
 
 onSoundChange(enabled => {
@@ -650,7 +651,6 @@ function connect() {
           window.clearTimeout(requestTimeout)
           menu.savePending = false
           clearError()
-          sound('click')
           menu.save()
         }
         menu?.setPoint()
