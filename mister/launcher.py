@@ -179,14 +179,19 @@ def publish(path, text):
 
 def mgl_for(path, display, lib=LIB):
     pal = nes_pal.enabled(path.name.partition(' - ')[0], lib)
-    return _mgl(path, display, pal)
+    return _mgl(path, display, pal, lib)
 
 
-def _mgl(path, display, pal):
+def _mgl(path, display, pal, lib=LIB):
     composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
-    # HS to first visible dot in CLK_VIDEO clocks: RGB 512, NTSC AV/RF 496,
-    # PAL AV 524. Match RGB +8 (576 clocks) in whole 8-clock NES dots.
-    position = {'rgb': '+8', 'av': '+7' if pal else '+10', 'rf': '+10'}[display]
+    # Famicom RF and US AV start two NES dots left of RGB at the same setting.
+    position = '+8'
+    if display == 'av':
+        if pal:
+            position = '+7'
+        elif nes_pal.region(lib) == 'eu':
+            # Keep the European catalogue's NTSC games at their previous position.
+            position = '+10'
     options = [
         ('System Type', 'PAL' if pal else 'NTSC'), ('Savestates to SDCard', 'On'),
         # Main resolves MGL names against all rows, including hidden ones.
