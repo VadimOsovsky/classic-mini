@@ -137,6 +137,30 @@ test('landscape covers fill the card width and keep footer controls aligned', ()
   }
 })
 
+test('the cursor uses the destination card corners throughout the descent from the toolbar', () => {
+  for (const model of ['nes', 'famicom'] as const) {
+    for (const [width, height] of [[1920, 1080], [2360, 1460], [2048, 1536]]) {
+      const { nav, art, draw } = scene(model)
+      nav.layout = menuLayout(width, height)
+      nav.input('↑', true, 0)
+      nav.input('↑', false, 1)
+      nav.input('↓', true, 400)
+      const cursors = []
+      art.sprite = (_, name, ...bounds) => {
+        if (name === 'game_card_cursor' || name === 'cursor_game_1.png') cursors.push([name, ...bounds])
+      }
+      for (const ms of [400, 416, 480, 550, 690, 700]) {
+        cursors.length = 0
+        draw(ms)
+        const { x, y, width: w, height: h } = nav.cursorFrame(ms)
+        assert.deepEqual(cursors, [nav.layout.cardWidth > 240
+          ? ['game_card_cursor', x - w / 2 - 6, y - h / 2 - 6, w + 12, h + 12]
+          : ['cursor_game_1.png', x - w / 2 - 16, y - h / 2 - 16, 32, 32]])
+      }
+    }
+  }
+})
+
 test('only the card under the cursor loses its shadow, including both layers during a fade', () => {
   for (const model of ['nes', 'famicom'] as const) {
     const { ctx, art, nav } = scene(model)

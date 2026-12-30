@@ -12,10 +12,10 @@ export function motionEnabled() {
 }
 
 // Use the panel's timing for DOM elements as well as canvas sprites.
-export function slide(element: HTMLElement, frame: (progress: number) => Keyframe) {
+export function slide(element: HTMLElement, frame: (progress: number) => Keyframe, fill: FillMode = 'none') {
   if (!motionEnabled()) return
   const frames = Array.from({ length: 13 }, (_, i) => frame(enter(i * duration / 12)))
-  return element.animate(frames, duration)
+  return element.animate(frames, { duration, fill })
 }
 
 // sys_boot uses the same linear fade-in at startup and when restoring

@@ -17,7 +17,7 @@ const labels = {
   ru: ['Предыдущая страница', 'Следующая страница', 'Масштаб', 'Не удалось открыть инструкцию.'],
 }
 
-export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
+export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => void, back: () => void) {
   const dialog = document.querySelector('dialog')!
   const stage = dialog.querySelector('section')!
   const status = dialog.querySelector('p')!
@@ -149,6 +149,7 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
     closing = true
     version++
     rendering?.cancel()
+    revealMenu()
     if (!panel) return back()
     // Keep the dialog modal and the last page intact until it clears the
     // menu. Reversing mid-entry starts from its current visible position.
@@ -188,7 +189,8 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
   }
   dialog.showModal()
   magnify(false)
-  panel = slide(dialog, t => ({ transform: `translateY(${(t - 1) * 100}%)` }))
+  // Hold the offscreen position until the reverse finish event closes the dialog.
+  panel = slide(dialog, t => ({ transform: `translateY(${(t - 1) * 100}%)` }), 'both')
   // Loading the PDF engine must never delay booting the carousel.
   async function openFile(file: string) {
     try {
@@ -203,8 +205,10 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
 
   return {
     input,
+    get closing() { return closing },
     close() {
       closed = true
+      dialog.close()
       if (panel) {
         panel.onfinish = null
         panel.cancel()
@@ -215,7 +219,6 @@ export function openManual(info: ReturnType<Menu['manual']>, back: () => void) {
       void loading?.destroy()
       exit.onclick = prev.onclick = next.onclick = zoom.onclick = null
       stage.onpointerdown = stage.onpointerup = dialog.oncancel = null
-      dialog.close()
       status.hidden = false
       stage.replaceChildren(status)
     },

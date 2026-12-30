@@ -796,22 +796,36 @@ test('manual keeps input during its slide out and a mode change cancels the pend
   })
   const slides = []
   Object.assign(dialog, {
-    animate(frames, duration) {
-      assert.equal(duration, 200)
+    animate(frames, options) {
+      assert.deepEqual(options, { duration: 200, fill: 'both' })
+      assert.equal(frames[0].transform, 'translateY(-100%)')
       assert.ok(frames.every(frame => frame.transform && !('opacity' in frame)))
-      const animation = { reversed: 0, reverse() { this.reversed++ }, cancel() {} }
+      const animation = {
+        reversed: 0,
+        reverse() {
+          assert.ok(canvas.sprites.includes('game_card_cursor'), 'redraw the resized menu before revealing it')
+          this.reversed++
+        },
+        cancel() { assert.ok(!dialog.open) },
+      }
       slides.push(animation)
       return animation
     },
   })
-  tap(canvas, 832, 60)
+  function openAndResize() {
+    canvas.resize(1280, 720)
+    tap(canvas, 832, 60)
+    canvas.sprites.length = 0
+    canvas.resize(1024, 768)
+  }
+  openAndResize()
   for (const key of [PAD_B, PAD_B, 315, PAD_A]) press(ws, key)
   assert.ok(dialog.open)
   assert.equal(slides[0].reversed, 1)
   assert.deepEqual(ws.sent, [])
   slides[0].onfinish()
   assert.ok(!dialog.open)
-  tap(canvas, 832, 60)
+  openAndResize()
   press(ws, PAD_B)
   ws.receive('off')
   assert.ok(!dialog.open)

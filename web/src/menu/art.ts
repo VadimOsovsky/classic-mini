@@ -37,7 +37,7 @@ function makeCard(model: Model, name: string, width: number, height: number, sha
   canvas.height = height / 3
   const ctx = canvas.getContext('2d')!
   const famicom = model === 'famicom'
-  const large = width > 246
+  const large = name === 'game_card_cursor' || width > 246
   const face = famicom ? (large ? [5, 3, 2, 1, 1] : [4, 2, 1, 1]) : (large ? [2, 1] : [1])
   function shape(x: number, y: number, w: number, h: number, steps: number[], color: string, footer?: string) {
     ctx.fillStyle = color
@@ -60,6 +60,28 @@ function makeCard(model: Model, name: string, width: number, height: number, sha
   shape(2, 2, w - 4, h - 4, famicom ? (large ? [4, 2, 1, 1] : [3, 1, 1]) : [1],
     active ? '#3fbfff' : '#fff', active ? '#57a7ff' : '#e6e6e6')
   return canvas
+}
+
+// Five corner pixels plus the two-pixel border. Stretch only the straight
+// edges, so every intermediate size can share a single 15 × 15 bitmap.
+const corner = 7
+const cursorSize = (corner * 2 + 1) * 3
+
+function drawCardCursor(ctx: CanvasRenderingContext2D, cursor: HTMLCanvasElement,
+                        x: number, y: number, width: number, height: number) {
+  const edge = corner * 3
+  const left = Math.round(x), right = Math.round(x + width)
+  const top = Math.round(y), bottom = Math.round(y + height)
+  const src = [0, corner, corner + 1, cursor.width]
+  const dx = [left, left + edge, right - edge, right]
+  const dy = [top, top + edge, bottom - edge, bottom]
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      if (row === 1 && col === 1) continue
+      ctx.drawImage(cursor, src[col], src[row], src[col + 1] - src[col], src[row + 1] - src[row],
+        dx[col], dy[row], dx[col + 1] - dx[col], dy[row + 1] - dy[row])
+    }
+  }
 }
 
 type CoverPair = { full: HTMLImageElement, small: HTMLImageElement }
@@ -108,6 +130,7 @@ async function assets(model: Model) {
     decode(optionArrowsUrl),
   ])
   const cards = new Map<string, HTMLCanvasElement>()
+  let cursor: HTMLCanvasElement | undefined
   const durations = new Map(Object.entries(data.animations).map(([name, frames]) =>
     [name, frames.reduce((sum, [duration]) => sum + duration, 0)]))
   // Loading the long license list must never block the gamepad-ready screen.
@@ -130,8 +153,12 @@ async function assets(model: Model) {
     text: key => key === 'sys_copyright_oss_Text' ? licenseText
       : data.labels[language]?.[key] ?? data.labels.en?.[key] ?? key,
     sprite(ctx, name, x, y, width, height, shadow = true) {
-      if (width && height && (name === 'game_card_cursor' ||
-          ((!shadow || width > 246) && (name === 'game_card.png' || name === 'game_card_active.png')))) {
+      if (width && height && name === 'game_card_cursor') {
+        cursor ??= makeCard(model, name, cursorSize, cursorSize, false)
+        return drawCardCursor(ctx, cursor, x, y, width, height)
+      }
+      if (width && height && (!shadow || width > 246) &&
+          (name === 'game_card.png' || name === 'game_card_active.png')) {
         const key = [name, width, height, shadow].join('/')
         let frame = cards.get(key)
         if (!frame) {

@@ -154,7 +154,7 @@ function updateMenu(returning = false) {
     menu.showPlaying(reset, disk)
     if (preview === 'famicom' && menu.isDisk) diskState ??= { pid: 'preview', side: 'A' }
     updateDisk()
-  } else menu.visible(!manual)
+  } else menu.visible(!manual || manual.closing)
   // Clover creates Main anew on Reset. A reconnect to the same menu
   // should only restore the loop, without replaying the opening cue.
   const delay = music(mode === 'menu', startup || returning)
@@ -400,9 +400,11 @@ function request(command: MenuCommand) {
     gesture = undefined
     menu.visible(false)
     manual = openManual(menu.manual(), () => {
+      // The paused canvas may have been cleared by a resize or frozen mid-move.
+      if (mode === 'menu') menu?.visible(true)
+    }, () => {
       manual?.close()
       manual = undefined
-      if (mode === 'menu') menu?.visible(true)
       sound('cancel')
     })
     return

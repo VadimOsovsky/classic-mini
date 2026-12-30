@@ -23,8 +23,8 @@ export function drawCursor(ctx: CanvasRenderingContext2D, art: Art, x: number, y
 
 function cardCursor(ctx: CanvasRenderingContext2D, art: Art, layout: Navigation['layout'],
                     x: number, y: number, width = layout.cardWidth, height = layout.cardHeight) {
-  // Use the original nine pieces during the transition to or from the toolbar.
-  if (width > 240 && width === layout.cardWidth && height === layout.cardHeight) {
+  // Choose the corners from the destination, even on the first frame of the descent.
+  if (layout.cardWidth > 240) {
     art.sprite(ctx, 'game_card_cursor', x - width / 2 - 6, y - height / 2 - 6, width + 12, height + 12)
   } else drawCursor(ctx, art, x, y, width, height, true)
 }
