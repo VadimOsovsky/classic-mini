@@ -6,7 +6,7 @@
 
 | Каталог относительно `/media/fat/` | Файлы |
 |---|---|
-| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `websockets-13.1-py3-none-any.whl` |
+| `linux/classic-mini/` | `classic_mini.py`, `kiosk.py`, `tablet.py`, `launcher.py`, `pause.py`, `suspend.py`, `slots.py`, `import_games.py`, `nes_pal.py`, `websockets-13.1-py3-none-any.whl` |
 | `linux/classic-mini/core/` | Отдельная сборка `NES.rbf` с кнопками `MiniPause`, `MiniBlack`, регулировкой аналогового выхода и палитрой NES Classic |
 | `linux/` | [famicom-usb-watch.sh](famicom-usb-watch.sh) |
 | `Scripts/` | [Famicom_USB.sh](Famicom_USB.sh) для ручного управления USB |
@@ -99,13 +99,38 @@ Kiosk оставляет выбранный фон MENU. В Main 261207 [пер�
 
 ## Установка игр и запуск
 
-Загрузчик принимает только код каталога и модель подключённой Mini. Путь к игре он строит на MiSTer, сверяя файл с SHA-256 в соответствующем каталоге. При подключённой Famicom и активном ядре MENU [импорт](import_games.py) можно повторить на MiSTer командой `cd /media/fat/linux/classic-mini && python3 -B import_games.py`. Он читает штатный каталог из SquashFS, сверяет контрольные суммы по обе стороны USB и останавливается при несовпадении с существующим файлом.
+Подключите Mini к MiSTer по USB, включите консоль и оставьте MiSTer в MENU. В каталоге `/media/fat/linux/classic-mini/` на MiSTer запустите [импорт](import_games.py) для подключённой модели.
+
+| Консоль | Команда |
+|---|---|
+| NES Classic Mini | `python3 -B import_games.py nes` |
+| Famicom Mini | `python3 -B import_games.py famicom` |
+
+Без аргумента по-прежнему выбирается Famicom. Импортёр проверяет модель, читает 30 штатных игр из SquashFS и сверяет SHA-256 по обе стороны USB. При повторном запуске он пропускает идентичные файлы и останавливается при несовпадении с существующим файлом. Загрузчик получает код игры и модель, строит путь на MiSTer и сверяет SHA-256 перед запуском.
 
 Для Famicom импорт создаёт `/media/fat/linux/classic-mini/famicom.json` и помещает 26 файлов NES и четыре FDS в `/media/fat/games/NES/Classic Mini/Famicom/`. В `/media/fat/linux/classic-mini/originals/famicom/` сохраняются пять оригинальных контейнеров. У Excitebike извлекается диапазон с 48 до 41024 байт без последней границы, четвёртый байт заголовка заменяется на `1A`. Все 40960 байт данных после заголовка совпадают с оригиналом. На дисках QD убираются двухбайтовые поля после блоков, каждая сторона дополняется нулями до 65500 байт. Для FDS нужен `/media/fat/games/NES/boot0.rom` размером 8192 байта.
 
-Для NES загрузчик читает `nes.json` и `/media/fat/games/NES/Classic Mini/NES/`. Текущий импортёр создаёт только каталог Famicom. Для Super Mario Bros. в обеих моделях (`CLV-P-HAAAJ` и `CLV-P-NAAAE`) загрузчик выбирает английскую версию `/media/fat/games/NES/Super Mario Bros. (World).nes` и сверяет данные после заголовка с игрой из каталога Famicom. Для этого запуска нужен `famicom.json`.
+Для NES импорт создаёт `/media/fat/linux/classic-mini/nes.json` и помещает 30 файлов NES в `/media/fat/games/NES/Classic Mini/NES/`. Для Excitebike применяется то же преобразование, что и на Famicom. Исходный контейнер `WUP-FAGE` сохраняется в `/media/fat/linux/classic-mini/originals/nes/`. Импорт NES работает и без геймпада, но для выхода из состояния `connecting` в меню нужен хотя бы один подключённый геймпад.
 
-MGL задаёт NTSC, `Savestates to SDCard = On`, палитру `NES Classic`, `Scandoubler Fx = None` и `Vertical Crop = Disabled`. Файл передаётся в слот 0 с `delay="0"`. Выбор изображения действует при запуске и восстановлении игры.
+В штатном режиме для Super Mario Bros. в обеих моделях (`CLV-P-HAAAJ` и `CLV-P-NAAAE`) загрузчик выбирает английскую версию `/media/fat/games/NES/Super Mario Bros. (World).nes` и сверяет данные после заголовка с игрой из каталога Famicom. Для этого запуска нужен `famicom.json`.
+
+### Европейский каталог NES
+
+После штатного импорта можно установить 24 европейских издания. Список имён и ревизий задан в [nes_pal.py](nes_pal.py). На компьютере из корня проекта выполните `python mister/nes_pal.py <папка-с-ZIP> .import/pal`. Каждый ZIP должен содержать один одноимённый файл NES 2.0 с признаком PAL. Скрипт проверяет размер картриджа и записывает SHA-256 в отдельный список.
+
+При выключенной Mini в MENU скопируйте папку `.import/pal/NES PAL` в `/media/fat/games/NES/Classic Mini/`, затем `.import/pal/nes-pal.json` в `/media/fat/linux/classic-mini/`. После обновления модулей Python перезапустите службу Classic Mini. На NES откройте глобус и выберите «Регион игр» → «Европа». Выбор хранится в `linux/classic-mini/nes-region`. Без этого файла действует «Америка», даже если PAL-каталог установлен. Для возврата выберите «Америка» в том же меню.
+
+| Карточки NES | Источник | Режим |
+|---|---|---|
+| 24 европейских издания, включая Super Mario Bros. | `NES PAL/`, проверка по `nes-pal.json` | PAL |
+| Donkey Kong, Donkey Kong Jr., Ice Climber, Kid Icarus | Штатные файлы из `NES/` с дополнительной сверкой SHA-256 данных PRG и CHR с общими региональными изданиями | PAL |
+| Final Fantasy и Tecmo Bowl | Штатные файлы из `NES/` | NTSC |
+
+Карточка Super C меняется на Probotector II, Ninja Gaiden на Shadow Warriors. При отсутствии европейской обложки остаётся американская. У PAL отдельные файлы точек `nes-pal-*.point`. При повреждении европейского файла запуск отклоняется. Famicom всегда использует прежний каталог и NTSC.
+
+### Настройки запуска
+
+MGL задаёт соответствующий регион, `Savestates to SDCard = On`, палитру `NES Classic`, `Scandoubler Fx = None` и `Vertical Crop = Disabled`. Файл передаётся в слот 0 с `delay="0"`. Выбор изображения действует при запуске и восстановлении игры.
 
 Для файлов `.fds` загрузчик дополнительно задаёт `Disk Swap = FDS button` в MGL. Общий `NES.CFG` остаётся без изменений. При запуске и после переподключения планшет получает `disk <код> <PID Main> <сторона>`. По команде `flip famicom <код> <PID Main> <сторона>` служба сверяет активный образ и сеанс, затем отправляет одно нажатие `tap core:FDS` через Zaparoo. Отсутствие ответа не вызывает повторной отправки.
 
@@ -115,9 +140,10 @@ MGL задаёт NTSC, `Savestates to SDCard = On`, палитру `NES Classic`
 |---|---|---|---|---|---|
 | Пиксельный (`rgb`) | Обе | Off | +8 | Vertical Overscan | Narrower HV-Integer |
 | Аналоговый (`rf`) | Famicom | RF | 0 | Normal | Normal |
-| Аналоговый (`av`) | NES | Budget TV | 0 | Normal | Normal |
+| Аналоговый (`av`) | NES NTSC | Budget TV | 0 | Normal | Normal |
+| Аналоговый (`av`) | NES PAL | Budget TV (британская NES с Mitsumi) | 0 | Normal | Normal |
 
-Сдвиг действует только на прямой аналоговый выход. Загрузчик передаёт его при каждом полном запуске, включая восстановление из сохранённой позиции. При снятии паузы без перезагрузки ядра сохраняется текущий видеорежим.
+Для композитного PAL нужна сборка Mini с поддержкой PAL AV в форке NES. Сдвиг действует только на прямой аналоговый выход. Загрузчик передаёт его при каждом полном запуске, включая восстановление из сохранённой позиции. При снятии паузы без перезагрузки ядра сохраняется текущий видеорежим.
 
 При загрузке служба ждёт новый PID Main с отдельным ядром NES, точный путь в `media.active` и закрытие ROM после чтения по событию Linux `IN_CLOSE_NOWRITE`. Это событие относится к файлу и не содержит PID читателя. Если установить наблюдение за ROM невозможно, остаются проверки процесса, ядра и пути. На загрузку отводится 12 секунд. При Power во время запуска обработчик отменяет ещё не отправленный запрос или после загрузки повторно проверяет активную игру перед возвратом в MENU.
 
@@ -150,6 +176,7 @@ MGL задаёт NTSC, `Savestates to SDCard = On`, палитру `NES Classic`
 |---|---|
 | `launch MODEL CODE [DISPLAY]` | Запустить игру, например `launch famicom CLV-P-HAAUJ rf` |
 | `reset MODEL CODE` | Приостановить текущую игру как при нажатии Reset. Модель и код должны совпадать с текущей сессией. Для `playing -` передайте `-` вместо кода |
+| `region nes us`, `region nes eu` | Выбрать регион из меню NES, когда нет несохранённой временной точки |
 | `slots MODEL CODE` | Получить четыре позиции. Запрос доступен и во время игры |
 | `save MODEL CODE INDEX EXPECTED` | Записать временную точку. `EXPECTED` равен `-` для пустой позиции или текущему `ID` для замены |
 | `resume MODEL CODE INDEX ID [DISPLAY]` | Продолжить игру с выбранной сохранённой позиции |
@@ -167,10 +194,11 @@ MGL задаёт NTSC, `Savestates to SDCard = On`, палитру `NES Classic`
 | `launching CODE`, `playing CODE`, `playing -` | Загрузка, игра из каталога или игра без известного службе кода |
 | `key PLAYER CODE VALUE` | Ввод в меню. Игрок 1 или 2, код evdev, `1` при нажатии и `0` при отпускании |
 | `point CODE SECONDS IMAGE`, `point -` | Временная точка либо её отсутствие. `IMAGE` — PNG в Base64 или `-` |
+| `region us`, `region eu` | Регион при подключении к NES и после смены на любом планшете. Сообщения получают только подключения к `/classic-mini/ws?region=1`. На прежнем `/classic-mini/ws` старые приложения продолжают получать модель без дополнительных сообщений региона. |
 | `masks JSON` | Объект с кодами игр и битовыми масками. Биты 0–3 отмечают обычные записи, 4–7 защищённые |
 | `slots CODE JSON` | Массив из четырёх элементов. Пустая позиция — `null`, занятая содержит `id`, `image` и `seconds`. У защищённой добавлено `locked: true` |
 | `edited CODE OP ID` | Подтверждение `lock`, `move` или `delete` с исходной версией. Обновлённый список сервер рассылает всем клиентам |
-| `error REASON` | Возможные причины — `unavailable`, `not-ready`, `busy`, `failed`, `suspend`, `slots`, `save`, `edit`, `resume`, `full` |
+| `error REASON` | Возможные причины — `unavailable`, `not-ready`, `busy`, `failed`, `suspend`, `slots`, `save`, `edit`, `resume`, `full`, `region`, `region-point` |
 
 При подключении с готовой Mini сервер сначала присылает модель, затем `point` и режим. После записи он рассылает обновлённый список `slots` и `point -`. Во время игры контроллеры управляют ядром, их события в браузер не передаются.
 

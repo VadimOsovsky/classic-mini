@@ -12,9 +12,9 @@ from tempfile import NamedTemporaryFile
 import threading
 
 if __package__:
-    from . import suspend
+    from . import nes_pal, suspend
 else:
-    import suspend
+    import nes_pal, suspend
 
 POINTS = Path('/media/fat/linux/classic-mini/points')
 # Version, random revision, elapsed seconds, PNG and state sizes, state digest.
@@ -29,7 +29,8 @@ def _path(model, code, index):
             or not re.fullmatch(r'CLV-P-[A-Z0-9]{5}', code)
             or type(index) is not int or not 0 <= index < 4):
         raise ValueError('Invalid Classic Mini slot')
-    return POINTS / f'{model}-{code}-{index}.point'
+    prefix = 'nes-pal' if model == 'nes' and nes_pal.enabled(code, POINTS.parent) else model
+    return POINTS / f'{prefix}-{code}-{index}.point'
 
 
 def _check_state(state):
@@ -94,10 +95,12 @@ def masks(model):
     result = {}
     with _lock:
         for path in POINTS.glob(model + '-*.point'):
-            match = re.fullmatch(model + r'-(CLV-P-[A-Z0-9]{5})-([0-3])\.point', path.name)
+            match = re.fullmatch(model + r'-(?:pal-)?(CLV-P-[A-Z0-9]{5})-([0-3])\.point', path.name)
             if not match or path.is_symlink():
                 continue
             code, index = match.groups()
+            if path != _path(model, code, int(index)):
+                continue
             with path.open('rb') as f:
                 marker = f.read(4)
             if marker in (b'CMP1', b'CML1'):

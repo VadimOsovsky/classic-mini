@@ -140,6 +140,34 @@ class PausedInputTests(unittest.TestCase):
 
 
 class FeedEvents(unittest.IsolatedAsyncioTestCase):
+    async def test_only_region_aware_menus_receive_region_events(self):
+        for suffix in ("", "?region=1"):
+            with self.subTest(suffix=suffix), TemporaryDirectory() as folder:
+                ws = Mock(path="/classic-mini/ws" + suffix, closed=False)
+                messages = []
+                points = Path(folder) / "points"
+                points.mkdir()
+
+                async def send(value):
+                    messages.append(value)
+                    if value.startswith("masks "):
+                        if messages.count(value) == 1:
+                            (points.parent / "nes-region").write_text("eu")
+                            tablet.broadcast(b"region")
+                        else:
+                            ws.closed = True
+
+                ws.send = send
+                with patch.object(tablet, "current", return_value="nes"), \
+                        patch.object(tablet.LAUNCH, "mode", return_value="menu"), \
+                        patch.object(tablet.slots, "POINTS", points):
+                    await asyncio.wait_for(tablet.send_state(ws), 1)
+                expected = ["nes", "point -", "menu", "masks {}", "masks {}"]
+                if suffix:
+                    expected.insert(1, "region us")
+                    expected.insert(-1, "region eu")
+                self.assertEqual(messages, expected)
+
     async def test_slow_client_resyncs_instead_of_losing_key_up(self):
         queue = asyncio.Queue(maxsize=2)
         tablet.enqueue(queue, b"key 1 705 0")

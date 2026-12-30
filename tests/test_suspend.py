@@ -116,6 +116,36 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             tablet.distribute(sock)
             launch.reset.assert_called_once()
 
+    async def test_region_requires_menu_catalogue_and_no_unsaved_point(self):
+        async def message(text):
+            yield text
+
+        queue = asyncio.Queue()
+        pal = tablet.nes_pal
+        with patch.object(tablet, 'LAUNCH', self.service), patch.object(tablet, 'broadcast') as notify, \
+                patch.object(tablet, 'current', return_value='nes') as current:
+            await tablet.receive(message('region nes eu'), queue)
+            self.assertEqual(queue.get_nowait(), b'error busy')
+            self.exit_game()
+            await tablet.receive(message('region nes eu'), queue)
+            self.assertEqual(queue.get_nowait(), b'error region')
+            (self.root / pal.MANIFEST).write_text(json.dumps({'CLV-P-' + key: {} for key in pal.EUROPE}))
+            self.service.point = self.point
+            await tablet.receive(message('region nes eu'), queue)
+            self.assertEqual(queue.get_nowait(), b'error region-point')
+            self.service.point = None
+            self.assertEqual(pal.region(self.root), 'us')
+            await tablet.receive(message('region nes eu'), queue)
+            notify.assert_called_once_with(b'region')
+            self.assertEqual(pal.region(self.root), 'eu')
+            current.return_value = 'famicom'
+            await tablet.receive(message('region nes us'), queue)
+            self.assertEqual(queue.get_nowait(), b'error busy')
+            self.assertEqual(pal.region(self.root), 'eu')
+            current.return_value = 'nes'
+            await tablet.receive(message('region nes us'), queue)
+            self.assertEqual(pal.region(self.root), 'us')
+
     async def test_screen_reset_matches_current_game_and_uses_hardware_pause(self):
         async def message(text):
             yield text

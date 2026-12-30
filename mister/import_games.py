@@ -1,16 +1,16 @@
 """Copy the stock catalogue from an attached Mini to MiSTer. Run on MiSTer only."""
+import argparse
 import hashlib
 import io
 import json
 from pathlib import Path
-import re
 import subprocess
 import tarfile
 
 ROOT = Path('/media/fat/games/NES/Classic Mini')
 LIB = Path('/media/fat/linux/classic-mini')
 GAMES = '/var/squashfs/usr/share/games/nes/kachikachi'
-NAMES = {
+FAMICOM_NAMES = {
     'HAAAJ': 'Super Mario Bros.', 'HAACJ': 'Super Mario Bros. 3',
     'HAADJ': 'Super Mario USA', 'HAAEJ': 'Donkey Kong', 'HAAHJ': 'Excitebike',
     'HAAMJ': 'Mario Open Golf', 'HAANJ': 'Zelda no Densetsu', 'HAAPJ': 'Hoshi no Kirby',
@@ -23,6 +23,30 @@ NAMES = {
     'HACHJ': 'Double Dragon II', 'HACJJ': 'Downtown Nekketsu Monogatari',
     'HACLJ': 'Downtown Nekketsu Koushinkyoku', 'HACPJ': 'Atlantis no Nazo',
 }
+NES_NAMES = {
+    'NAAAE': 'Super Mario Bros.', 'NAACE': 'Super Mario Bros. 3',
+    'NAADE': 'Super Mario Bros. 2', 'NAAEE': 'Donkey Kong', 'NAAFE': 'Donkey Kong Jr.',
+    'NAAHE': 'Excitebike', 'NAANE': 'The Legend of Zelda', 'NAAPE': 'Kirbys Adventure',
+    'NAAQE': 'Metroid', 'NAARE': 'Balloon Fight', 'NAASE': 'Zelda II - The Adventure of Link',
+    'NAATE': 'Punch-Out Featuring Mr. Dream', 'NAAUE': 'Ice Climber', 'NAAVE': 'Kid Icarus',
+    'NAAWE': 'Mario Bros.', 'NAAXE': 'Dr. Mario', 'NAAZE': 'StarTropics',
+    'NABBE': 'Mega Man 2', 'NABCE': 'Ghosts n Goblins', 'NABJE': 'Final Fantasy',
+    'NABKE': 'Bubble Bobble', 'NABME': 'Pac-Man', 'NABNE': 'Galaga',
+    'NABQE': 'Castlevania', 'NABRE': 'Gradius', 'NABVE': 'Super C',
+    'NABXE': 'Castlevania II - Simons Quest', 'NACBE': 'Ninja Gaiden',
+    'NACDE': 'Tecmo Bowl', 'NACHE': 'Double Dragon II - The Revenge',
+}
+MODELS = {
+    'famicom': ('dp-hvc', 'Famicom', FAMICOM_NAMES),
+    'nes': ('dp-nes', 'NES', NES_NAMES),
+}
+DISKS = {'HAANJ', 'HAAQJ', 'HAASJ', 'HABQJ'}
+
+
+def sources(model):
+    names = MODELS[model][2]
+    return {f"CLV-P-{key}.{'qd' if key in DISKS else 'nes'}": title
+            for key, title in names.items()}
 
 
 def qd_to_fds(data):
@@ -59,7 +83,7 @@ def qd_to_fds(data):
 
 
 def cartridge(data):
-    if data[32:40] == b'WUP-FAGJ' and data[48:52] == b'NES\x00':
+    if data[32:40] in (b'WUP-FAGJ', b'WUP-FAGE') and data[48:52] == b'NES\x00':
         start = int.from_bytes(data[8:12], 'little')
         end = int.from_bytes(data[12:16], 'little')
         if (start, end, len(data)) != (48, 41024, 41072):
@@ -77,18 +101,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def read_console():
+def read_console(model):
     import classic_mini as mini
+    board, folder, _ = MODELS[model]
+    # An NES without a gamepad stays in "connecting". Both reads below
+    # independently check the physical board before accessing any games.
+    state = mini.STATE.read_text().split()[-1]
+    if state != model and not (model == 'nes' and state == 'connecting'):
+        raise RuntimeError(f'{folder} not connected')
     pid = int(mini.STATE.with_name('network.pid').read_text())
-    if not mini.STATE.read_text().endswith(' famicom\n'):
-        raise RuntimeError('Famicom not connected')
-    paths = []
-    for key in NAMES:
-        ext = 'qd' if key in {'HAANJ', 'HAAQJ', 'HAASJ', 'HABQJ'} else 'nes'
-        paths.append(f'CLV-P-{key}/CLV-P-{key}.{ext}')
+    paths = [f'{Path(name).stem}/{name}' for name in sources(model)]
 
     def run(command):
-        guard = f'set -e; test "$(cat /etc/clover/boardtype)" = dp-hvc; cd {GAMES}; '
+        guard = f'set -e; test "$(cat /etc/clover/boardtype)" = {board}; cd {GAMES}; '
         return subprocess.check_output(mini.SSH + [guard + command + ' ' + ' '.join(paths)],
                                        preexec_fn=lambda: mini.enter_usb(pid), timeout=60)
 
@@ -107,24 +132,27 @@ def read_console():
     return files
 
 
-def install(files, root=ROOT, lib=LIB):
+def install(files, root=ROOT, lib=LIB, *, model='famicom'):
+    _, folder, _ = MODELS[model]
+    titles = sources(model)
+    if len(files) != 30 or files.keys() != titles.keys():
+        raise ValueError(f'Unexpected {folder} stock collection')
     targets = {}
     manifest = {}
     for name, raw in files.items():
         code, ext = name.rsplit('.', 1)
-        if not re.fullmatch(r'CLV-P-H[A-Z]{3}J', code) or ext not in ('qd', 'nes'):
-            raise ValueError(name)
         disk = ext == 'qd'
-        data = qd_to_fds(raw) if disk else cartridge(raw)
-        output = code + ' - ' + NAMES[code[6:]] + ('.fds' if disk else '.nes')
-        targets[root / 'Famicom' / output] = data
+        try:
+            data = qd_to_fds(raw) if disk else cartridge(raw)
+        except ValueError as error:
+            raise ValueError(f'{name}: {error}') from error
+        output = code + ' - ' + titles[name] + ('.fds' if disk else '.nes')
+        targets[root / folder / output] = data
         # Unchanged cartridge files are already byte-for-byte copies.
         if raw != data:
-            targets[lib / 'originals' / 'famicom' / name] = raw
+            targets[lib / 'originals' / model / name] = raw
         manifest[code] = dict(file=output, source=name, original=sha(raw), sha256=sha(data))
-    if set(manifest) != {'CLV-P-' + k for k in NAMES} or len(manifest) != 30:
-        raise ValueError('Incomplete stock collection')
-    targets[lib / 'famicom.json'] = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
+    targets[lib / f'{model}.json'] = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
     for file, data in targets.items():
         if file.exists() and file.read_bytes() != data:
             raise FileExistsError(file)
@@ -139,5 +167,8 @@ def install(files, root=ROOT, lib=LIB):
 
 
 if __name__ == '__main__':
-    install(read_console())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('model', choices=MODELS, nargs='?', default='famicom')
+    args = parser.parse_args()
+    install(read_console(args.model), model=args.model)
 

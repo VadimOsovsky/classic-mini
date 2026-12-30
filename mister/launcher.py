@@ -11,9 +11,9 @@ import time
 from xml.sax.saxutils import escape
 
 if __package__:
-    from . import pause, slots, suspend
+    from . import nes_pal, pause, slots, suspend
 else:
-    import pause, slots, suspend
+    import nes_pal, pause, slots, suspend
 
 CORE = Path('/tmp/CORENAME')
 GAMES = Path('/media/fat/games/NES')
@@ -24,19 +24,26 @@ NS_PER_SECOND = 1_000_000_000
 
 
 def resolve(model, code, games=GAMES, lib=LIB):
-    if model == 'nes' and code == 'CLV-P-NAAAE':
-        return resolve('famicom', 'CLV-P-HAAAJ', games, lib)
     pattern = {'famicom': r'CLV-P-H[A-Z]{3}J', 'nes': r'CLV-P-N[A-Z]{3}E'}
     if model not in pattern or not re.fullmatch(pattern[model], code):
         raise ValueError('Not installed')
-    entry = json.loads((lib / (model + '.json')).read_text())[code]
+    pal = nes_pal.enabled(code, lib)
+    if code == 'CLV-P-NAAAE' and not pal:
+        return resolve('famicom', 'CLV-P-HAAAJ', games, lib)
+    manifest = model + '.json'
+    folder = 'Famicom' if model == 'famicom' else 'NES'
+    if pal and code[6:] in nes_pal.EUROPE:
+        manifest, folder = nes_pal.MANIFEST, nes_pal.FOLDER
+    entry = json.loads((lib / manifest).read_text())[code]
     name = entry['file']
     if not re.fullmatch(code + r' - [a-zA-Z0-9 .()_-]+\.(?:nes|fds)', name):
         raise ValueError('Invalid entry')
-    path = games / 'Classic Mini' / ('Famicom' if model == 'famicom' else 'NES') / name
+    path = games / 'Classic Mini' / folder / name
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != entry['sha256']:
         raise ValueError('File changed after import')
+    if pal and code[6:] in nes_pal.SHARED and hashlib.sha256(data[16:]).hexdigest() != nes_pal.SHARED[code[6:]]:
+        raise ValueError('Unexpected multi-region cartridge')
     if path.suffix == '.fds' and (games / 'boot0.rom').stat().st_size != 8192:
         raise ValueError('Missing FDS BIOS')
     if code == 'CLV-P-HAAAJ':
@@ -142,13 +149,14 @@ def publish(path, text):
     temp.replace(path)
 
 
-def mgl_for(path, display):
+def mgl_for(path, display, lib=LIB):
     composite = {'rf': 'RF', 'av': 'Budget TV', 'rgb': 'Off'}[display]
+    pal = nes_pal.enabled(path.name.partition(' - ')[0], lib)
     # The private core has a built-in Classic palette. Do not select a
     # custom palette file: Main would then change the user's NES.f3.
     options = [
-        ('System Type', 'NTSC'), ('Savestates to SDCard', 'On'),
-        ('Composite Filter', composite),
+        ('System Type', 'PAL' if pal else 'NTSC'), ('Savestates to SDCard', 'On'),
+        ('Composite Filter', 'Off' if pal and display == 'rf' else composite),
         # Pixel Perfect needs the CRT alignment correction. Explicitly
         # restore neutral position for both CRT Filter profiles.
         ('Analog H-Position', '+8' if display == 'rgb' else '0'),

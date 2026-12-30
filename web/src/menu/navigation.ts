@@ -104,6 +104,15 @@ export class Navigation {
     this.games.sort((a, b) => compareKey(a, b) || byTitle(a, b))
   }
 
+  refreshTitles() {
+    const game = this.games[this.index]
+    this.reorder()
+    this.index = this.games.indexOf(game)
+    this.previousIndex = -1
+    this.duration = 0
+    this.cards.clear()
+  }
+
   // Fractional index at screen centre. The cards move only after focus has
   // crossed the four inner positions. The outer cards loop around the list.
   position(now: number): number {

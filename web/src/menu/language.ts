@@ -1,5 +1,27 @@
 import type { Language, Model } from './types.ts'
 
+export type Region = 'us' | 'eu'
+
+export const nesLabels = {
+  en: ['Menu language', 'Game region', 'America', 'Europe'],
+  fr: ['Langue du menu', 'Région des jeux', 'Amérique', 'Europe'],
+  de: ['Menüsprache', 'Spielregion', 'Amerika', 'Europa'],
+  it: ['Lingua del menu', 'Regione dei giochi', 'America', 'Europa'],
+  es: ['Idioma del menú', 'Región de los juegos', 'América', 'Europa'],
+  nl: ['Menutaal', 'Spelregio', 'Amerika', 'Europa'],
+  pt: ['Idioma do menu', 'Região dos jogos', 'América', 'Europa'],
+  ru: ['Язык меню', 'Регион игр', 'Америка', 'Европа'],
+} as const
+
+const europeanTitles: Record<string, string> = {
+  'CLV-P-NABVE': 'Probotector II - Return of the Evil Forces',
+  'CLV-P-NACBE': 'Shadow Warriors',
+}
+
+export function regionalTitle(code: string, region: Region) {
+  return region === 'eu' ? europeanTitles[code] : undefined
+}
+
 const choices: Record<Model, readonly Language[]> = {
   famicom: ['ja', 'en', 'ru'],
   nes: ['en', 'fr', 'de', 'it', 'es', 'nl', 'pt', 'ru'],

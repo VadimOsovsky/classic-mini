@@ -1,6 +1,6 @@
 import type { Art, Game, Language } from './types.ts'
 import { box, entries, help, local } from './home.ts'
-import { displayNames, languageChoices, languageName } from './language.ts'
+import { displayNames, languageChoices, languageName, nesLabels, type Region } from './language.ts'
 import { Notices } from './notices.ts'
 import { duration, enter, exit, motionEnabled } from './motion.ts'
 
@@ -15,7 +15,7 @@ const video = [
 ] as const
 export type DisplayMode = typeof video[number]['mode'][Art['model']]
 type Context = CanvasRenderingContext2D
-type Effect = 'cursor' | 'click' | 'cancel' | 'ng' | 'close' | undefined
+type Effect = 'cursor' | 'click' | 'cancel' | 'ng' | 'close' | 'region' | undefined
 const center = { align: 'center', valign: 'middle' } as const
 const titles: Record<string, [string, number]> = {
   btn_display: ['sys_display_Title', 173.5],
@@ -25,16 +25,7 @@ const titles: Record<string, [string, number]> = {
 }
 const holdTime = 5000
 
-// The NES grid fills columns first. Famicom keeps a single centred column.
-const languageRows = 4
-function languageCell(index: number, count: number) {
-  const column = Math.floor(index / languageRows)
-  const rows = Math.min(count, languageRows)
-  return {
-    x: count > languageRows ? 160 + 528 * column : 424,
-    y: 360 + (index % rows - (rows - 1) / 2) * 96,
-  }
-}
+const languageY = { nes: [312, 408], famicom: [264, 360, 456] }
 
 export class Panel {
   readonly art: Art
@@ -42,7 +33,7 @@ export class Panel {
   private readonly fallbackTitle: string
   private readonly languages?: readonly Language[]
   readonly start: number
-  readonly options: { display: DisplayMode, toggles: boolean[] }
+  readonly options: { display: DisplayMode, toggles: boolean[], region?: Region }
   private hints: ReturnType<typeof help> = []
   private notices?: Notices
   private leaving?: number
@@ -62,7 +53,7 @@ export class Panel {
     if (icon === 'btn_display') this.index = Math.max(0, video.findIndex(item => item.mode[art.model] === options.display))
     if (icon === 'btn_language') {
       this.languages = languageChoices(art.model)
-      this.index = Math.max(0, this.languages.indexOf(art.language))
+      if (art.model === 'famicom') this.index = Math.max(0, this.languages.indexOf(art.language))
     }
     if (icon === 'btn_copyright') this.notices = new Notices(art, games)
   }
@@ -100,12 +91,10 @@ export class Panel {
 
   private move(button: string) {
     const horizontal = this.icon === 'btn_display'
-    const changeColumn = this.languages && this.languages.length > languageRows && (button === '←' || button === '→')
-    const step = changeColumn ? languageRows :
-      button === (horizontal ? '←' : '↑') ? -1 : button === (horizontal ? '→' : '↓') ? 1 : 0
+    const step = button === (horizontal ? '←' : '↑') ? -1 : button === (horizontal ? '→' : '↓') ? 1 : 0
     if (!step || (!horizontal && !this.languages && this.icon !== 'btn_option')) return
     this.holding = undefined
-    const count = this.languages?.length ?? (horizontal ? video.length : settings.length + 1)
+    const count = this.languages ? languageY[this.art.model].length : horizontal ? video.length : settings.length + 1
     this.index = (this.index + step + count) % count
     return 'cursor' as const
   }
@@ -136,6 +125,14 @@ export class Panel {
       return 'close'
     }
     if (this.notices) return this.notices.input(button)
+    if (this.languages && this.art.model === 'nes' && ['←', '→', 'A'].includes(button)) {
+      this.repeat = undefined
+      if (this.index === 1) return 'region'
+      const current = this.languages.indexOf(this.art.language)
+      const count = this.languages.length
+      this.art.setLanguage(this.languages[(current + (button === '←' ? -1 : 1) + count) % count])
+      return 'click'
+    }
     if (this.languages && button === 'A') {
       this.art.setLanguage(this.languages[this.index])
       if (motionEnabled()) this.confirmedAt = now - this.start
@@ -195,14 +192,12 @@ export class Panel {
       return 'A'
     }
     if (this.languages) {
-      const count = this.languages.length
-      const index = this.languages.findIndex((_, i) => {
-        const cell = languageCell(i, count)
-        return x >= cell.x - 48 && x <= cell.x + 432 && Math.abs(y - cell.y) <= 36
-      })
+      const nes = this.art.model === 'nes'
+      if (nes ? x < 220 || x > 1060 : x < 376 || x > 856) return
+      const index = languageY[this.art.model].findIndex(row => Math.abs(y - row) <= 36)
       if (index < 0) return
       this.index = index
-      return 'A'
+      return nes ? (x < 840 ? '←' : '→') : 'A'
     }
     if (this.icon === 'btn_option' && x >= 352 && x <= 880) {
       const index = settings.findIndex((_, i) => Math.abs(y - (228 + i * 72)) <= 30)
@@ -246,8 +241,27 @@ export class Panel {
 
   private language(ctx: Context, elapsed: number, choices: readonly Language[]) {
     const { art, index } = this
+    if (art.model === 'nes') {
+      const labels = nesLabels[art.language === 'ja' ? 'en' : art.language]
+      const values = [languageName(art.language), labels[this.options.region === 'eu' ? 3 : 2]]
+      languageY.nes.forEach((y, i) => {
+        if (index === i) {
+          art.sprite(ctx, 'cursor_option', 220, y - 36, 840, 72)
+          art.sprite(ctx, art.animation('cursor_h', elapsed), 172, y - 12, 24, 24)
+        }
+        art.fonts.draw(ctx, 'm', labels[i], 250, y, { valign: 'middle', maxWidth: 350 })
+        art.fonts.draw(ctx, 'm', values[i], 840, y, { ...center, maxWidth: 306 })
+        ctx.fillStyle = index === i ? '#fff' : '#bcbcbc'
+        for (let n = 0; n < 5; n++) {
+          const h = 3 + n * 6
+          ctx.fillRect(642 + n * 3, y - 1 - n * 3, 3, h)
+          ctx.fillRect(1035 - n * 3, y - 1 - n * 3, 3, h)
+        }
+      })
+      return
+    }
     choices.forEach((language, i) => {
-      const { x, y } = languageCell(i, choices.length)
+      const x = 424, y = languageY.famicom[i]
       if (index === i) {
         art.sprite(ctx, 'cursor_option', x, y - 36, 432, 72)
         art.sprite(ctx, art.animation('cursor_h', elapsed), x - 48, y - 12, 24, 24)

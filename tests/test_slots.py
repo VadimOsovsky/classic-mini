@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 
-from mister import slots, suspend
+from mister import nes_pal, slots, suspend
 
 
 class PointSlots(unittest.TestCase):
@@ -33,6 +33,21 @@ class PointSlots(unittest.TestCase):
         with self.assertRaises(ValueError):
             slots.load(self.model, self.code, 0, '-')
         self.assertFalse(slots.POINTS.exists())
+
+    def test_pal_points_do_not_replace_stock_points(self):
+        point = replace(self.point, model='nes', code='CLV-P-NAAAE')
+        stock = slots.save(point, 0, '-')
+        manifest = slots.POINTS.parent / 'nes-pal.json'
+        manifest.write_text(json.dumps({'CLV-P-' + key: {} for key in nes_pal.EUROPE}))
+        nes_pal.select('eu', manifest.parent)
+        self.assertEqual(slots.masks('nes'), 'masks {}')
+        with self.assertRaises(ValueError):
+            slots.load('nes', point.code, 0, stock)
+        slots.save(point, 1, '-')
+        self.assertEqual(slots.masks('nes'), 'masks {"CLV-P-NAAAE":2}')
+        nes_pal.select('us', manifest.parent)
+        self.assertEqual(slots.masks('nes'), 'masks {"CLV-P-NAAAE":1}')
+        self.assertEqual(slots.load('nes', point.code, 0, stock), point)
 
     def test_four_independent_slots_per_game_and_model(self):
         revisions = []

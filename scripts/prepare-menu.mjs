@@ -1,6 +1,6 @@
 // Publish only textures, fonts, localized labels, UI sounds and game metadata.
 // Never expose the source directory, desktop commands or console binaries.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -55,11 +55,15 @@ for (const model of ['famicom', 'nes']) {
       const file = readFileSync(join(base, games, code, code + '.desktop'), 'utf8')
       const data = Object.fromEntries([...file.matchAll(/^(\w+)=(.*)$/gm)].map(([, k, v]) => [k, v]))
       if (data.Code !== code || !data.Name || !data.SortRawTitle) throw Error(code)
+      const european = join(base, 'covers-eu', code + '.png')
+      const europeanCover = model === 'nes' && existsSync(european)
+      if (europeanCover) copy(european, join(dest, 'covers-eu', code + '.png'))
       for (const suffix of ['.png', '_small.png']) {
         copy(join(base, 'var/squashfs', games, code, code + suffix), join(dest, 'covers', code + suffix))
       }
       return {
         code, id: Number(data.TestID), name: data.Name, players: Number(data.Players),
+        europeanCover: europeanCover || undefined,
         disk: model === 'famicom' && /\.qd(?:\s|$)/i.test(data.Exec),
         simultaneous: data.Simultaneous === '1', releaseDate: data.ReleaseDate, saveCount: Number(data.SaveCount),
         title: data.SortRawTitle, publisher: data.SortRawPublisher, copyright: data.Copyright,

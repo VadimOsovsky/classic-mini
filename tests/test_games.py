@@ -2,11 +2,13 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
-from mister import import_games, launcher
+from mister import import_games, launcher, nes_pal
 
 
 def disk_side():
@@ -21,6 +23,22 @@ def cart():
 
 
 class Conversion(unittest.TestCase):
+    def test_nes_without_pad_still_requires_nes_board(self):
+        mini = Mock(SSH=['ssh'])
+        mini.STATE.read_text.return_value = '42 connecting\n'
+        mini.STATE.with_name.return_value.read_text.return_value = '43'
+        with patch.dict(sys.modules, classic_mini=mini), \
+                patch.object(import_games.subprocess, 'check_output', side_effect=OSError) as run:
+            with self.assertRaises(OSError):
+                import_games.read_console('nes')
+            command = run.call_args.args[0][-1]
+            self.assertIn('test "$(cat /etc/clover/boardtype)" = dp-nes;', command)
+            self.assertEqual(command.count('.nes'), 30)
+            mini.STATE.read_text.return_value = '42 famicom\n'
+            with self.assertRaises(RuntimeError):
+                import_games.read_console('nes')
+            run.assert_called_once()
+
     def test_strip_only_disk_block_checksums(self):
         blocks = disk_side()
         side = b''.join(block + b'XX' for block in blocks).ljust(65536, b'\0')
@@ -33,11 +51,12 @@ class Conversion(unittest.TestCase):
     def test_excitebike_container_preserves_entire_payload(self):
         data = cart()
         wrapper = bytearray(48)
-        wrapper[32:40] = b'WUP-FAGJ'
         wrapper[8:12] = (48).to_bytes(4, 'little')
         wrapper[12:16] = (41024).to_bytes(4, 'little')
-        wrapped = wrapper + b'NES\0' + data[4:] + bytes(48)
-        self.assertEqual(import_games.cartridge(wrapped), data)
+        for region in (b'WUP-FAGJ', b'WUP-FAGE'):
+            wrapper[32:40] = region
+            wrapped = wrapper + b'NES\0' + data[4:] + bytes(48)
+            self.assertEqual(import_games.cartridge(wrapped), data)
         self.assertEqual(import_games.cartridge(data), data)
         with self.assertRaises(ValueError):
             import_games.cartridge(wrapped[:-1])
@@ -47,15 +66,104 @@ class Conversion(unittest.TestCase):
     def test_complete_install_no_overwrite(self):
         with TemporaryDirectory() as temp:
             lib, root = Path(temp) / 'lib', Path(temp) / 'games'
-            files = {'CLV-P-' + key + '.nes': cart() for key in import_games.NAMES}
+            side = b''.join(block + b'XX' for block in disk_side()).ljust(65536, b'\0')
+            files = {name: side * 2 if name.endswith('.qd') else cart()
+                     for name in import_games.sources('famicom')}
             import_games.install(files, root, lib)
             import_games.install(files, root, lib)
-            self.assertEqual(len(list(root.rglob('*.nes'))), 30)
+            self.assertEqual(len(list(root.rglob('*.nes'))), 26)
+            self.assertEqual(len(list(root.rglob('*.fds'))), 4)
             a = next(root.rglob('*.nes'))
             a.write_bytes(b'changed')
             with self.assertRaises(FileExistsError):
                 import_games.install(files, root, lib)
             self.assertEqual(a.read_bytes(), b'changed')
+
+    def test_nes_catalogue_launch_paths_and_isolation(self):
+        with TemporaryDirectory() as temp:
+            lib, games = Path(temp) / 'lib', Path(temp) / 'games'
+            root = games / 'Classic Mini'
+            files = {name: cart() for name in import_games.sources('nes')}
+            with self.assertRaises(ValueError):
+                import_games.install(files, root, lib)
+            with self.assertRaises(ValueError):
+                import_games.install({**files, 'CLV-P-HAANJ.qd': b''}, root, lib, model='nes')
+            self.assertFalse(root.exists())
+            import_games.install(files, root, lib, model='nes')
+            import_games.install(files, root, lib, model='nes')
+            self.assertEqual(len(list((root / 'NES').glob('*.nes'))), 30)
+            self.assertFalse((lib / 'famicom.json').exists())
+            entries = json.loads((lib / 'nes.json').read_text())
+            self.assertEqual({e['source'] for e in entries.values()}, set(files))
+            for code, entry in entries.items():
+                path = root / 'NES' / entry['file']
+                self.assertEqual(path.read_bytes(), files[entry['source']])
+                if code != 'CLV-P-NAAAE':
+                    self.assertEqual(launcher.resolve('nes', code, games, lib), path)
+
+
+class PalCatalogue(unittest.TestCase):
+    def test_prepare_and_launch(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            games = root / 'games'
+            dest = games / 'Classic Mini'
+            files = {name: cart() for name in import_games.sources('nes')}
+            import_games.install(files, dest, dest, model='nes')
+            data = bytearray(cart())
+            data[7], data[12] = 8, 1
+            for title in nes_pal.EUROPE.values():
+                with zipfile.ZipFile(root / (title + '.zip'), 'w') as archive:
+                    archive.writestr(title + '.nes', data)
+            nes_pal.prepare(root, dest)
+            nes_pal.prepare(root, dest)
+            self.assertEqual(nes_pal.region(dest), 'us')
+            self.assertFalse(nes_pal.enabled('CLV-P-NAAAE', dest))
+            nes_pal.select('eu', dest)
+            self.assertEqual(len(list((dest / nes_pal.FOLDER).glob('*.nes'))), 24)
+            self.assertEqual(set(import_games.NES_NAMES) - nes_pal.EUROPE.keys() - nes_pal.SHARED.keys(),
+                             {'NABJE', 'NACDE'})
+            with self.assertRaisesRegex(ValueError, 'multi-region'):
+                launcher.resolve('nes', 'CLV-P-NAAEE', games, dest)
+            with patch.dict(nes_pal.SHARED, dict.fromkeys(nes_pal.SHARED, import_games.sha(cart()[16:]))):
+                for key in import_games.NES_NAMES:
+                    path = launcher.resolve('nes', 'CLV-P-' + key, games, dest)
+                    self.assertEqual(path.parent.name, 'NES PAL' if key in nes_pal.EUROPE else 'NES')
+                    system = 'NTSC' if key in ('NABJE', 'NACDE') else 'PAL'
+                    for mode in ('av', 'rgb'):
+                        xml = launcher.mgl_for(path, mode, dest)
+                        self.assertIn(f'"System Type" value="{system}"', xml)
+                        preset = 'Budget TV' if mode == 'av' else 'Off'
+                        self.assertIn(f'"Composite Filter" value="{preset}"', xml)
+                    if system == 'PAL':
+                        self.assertIn('"Composite Filter" value="Off"', launcher.mgl_for(path, 'rf', dest))
+            world = games / launcher.WORLD
+            world.write_bytes(cart())
+            famicom = dest / 'Famicom' / 'CLV-P-HAAAJ - Super Mario Bros..nes'
+            famicom.parent.mkdir()
+            famicom.write_bytes(cart())
+            (dest / 'famicom.json').write_text(json.dumps({
+                'CLV-P-HAAAJ': dict(file=famicom.name, sha256=import_games.sha(cart()))}))
+            self.assertEqual(launcher.resolve('famicom', 'CLV-P-HAAAJ', games, dest), world)
+            self.assertIn('"System Type" value="NTSC"', launcher.mgl_for(world, 'rf', dest))
+            launcher.resolve('nes', 'CLV-P-NAAAE', games, dest).write_bytes(cart())
+            with self.assertRaisesRegex(ValueError, 'File changed'):
+                launcher.resolve('nes', 'CLV-P-NAAAE', games, dest)
+            nes_pal.select('us', dest)
+            self.assertEqual(launcher.resolve('nes', 'CLV-P-NAAAE', games, dest), world)
+            for key in import_games.NES_NAMES:
+                path = launcher.resolve('nes', 'CLV-P-' + key, games, dest)
+                self.assertIn('"System Type" value="NTSC"', launcher.mgl_for(path, 'av', dest))
+
+    def test_reject_renamed_ntsc(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            title = nes_pal.EUROPE['NAAAE']
+            with zipfile.ZipFile(root / (title + '.zip'), 'w') as archive:
+                archive.writestr(title + '.nes', cart())
+            with self.assertRaisesRegex(ValueError, 'PAL'):
+                nes_pal.prepare(root, root)
+            self.assertFalse((root / nes_pal.MANIFEST).exists())
 
 
 class Launch(unittest.IsolatedAsyncioTestCase):
@@ -101,6 +209,7 @@ class Launch(unittest.IsolatedAsyncioTestCase):
             record = {'file': name, 'sha256': hashlib.sha256(cart()).hexdigest()}
             manifest.write_text(json.dumps({code: record}))
             self.assertEqual(launcher.resolve('famicom', code, games, games), world)
+            self.assertEqual(launcher.resolve('nes', 'CLV-P-NAAAE', games, games), world)
             dest.write_bytes(b'changed')
             with self.assertRaises(ValueError):
                 launcher.resolve('famicom', code, games, games)

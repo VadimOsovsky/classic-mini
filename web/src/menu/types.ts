@@ -12,6 +12,8 @@ export interface Game {
   releaseDate: string
   saveCount: number
   disk?: boolean
+  europeanCover?: boolean
+  useEuropeanCover?: boolean
   saveMask?: number
   title: string
   publisher: string

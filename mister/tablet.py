@@ -9,11 +9,11 @@ import time
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import slots
+    from . import nes_pal, slots
     from .classic_mini import exit_game
     from .launcher import Launcher
 else:
-    import slots
+    import nes_pal, slots
     from classic_mini import exit_game
     from launcher import Launcher
 
@@ -99,6 +99,23 @@ async def receive(ws, queue):
         enqueue(queue, b"error " + reason.encode())
     async for command in ws:
         model = current()
+        if command in ('region nes us', 'region nes eu'):
+            if model != 'nes' or LAUNCH.task or LAUNCH.saving or LAUNCH.mode() != 'menu':
+                failed('busy')
+            elif LAUNCH.point:
+                # The unsaved frame belongs to the ROM still paused on the FPGA.
+                failed('region-point')
+            else:
+                try:
+                    # A pending swap must finish under its original region.
+                    slots.recover()
+                    nes_pal.select(command[-2:], slots.POINTS.parent)
+                except (OSError, ValueError):
+                    failed('region')
+                else:
+                    LAUNCH.registered = None
+                    broadcast(b'region')
+            continue
         flip = isinstance(command, str) and re.fullmatch(
             r'flip famicom (CLV-P-H[A-Z]{3}J) ([1-9][0-9]*) ([AB])', command)
         if flip:
@@ -152,7 +169,10 @@ async def receive(ws, queue):
 
 
 async def send_state(ws, queue=None):
-    if ws.path != "/classic-mini/ws":
+    # Older menus treat any unrecognised event as a new console model.
+    # Keep region messages opt-in for each connected tablet.
+    with_region = ws.path == "/classic-mini/ws?region=1"
+    if not with_region and ws.path != "/classic-mini/ws":
         await ws.close(code=1008)
         return
     last, due = None, 0
@@ -175,6 +195,9 @@ async def send_state(ws, queue=None):
             if changed or now >= due:
                 await ws.send(model)
                 last, due = model, now + 2
+            region_changed = model == 'nes' and (changed or event == b'region')
+            if region_changed and with_region:
+                await ws.send('region ' + nes_pal.region(slots.POINTS.parent))
             if event.startswith((b"slots ", b"edited ")) and model in ("nes", "famicom"):
                 await ws.send(event.decode("ascii"))
             point = LAUNCH.point if model in ("nes", "famicom") and mode == "menu" else None
@@ -189,7 +212,7 @@ async def send_state(ws, queue=None):
                 if disk or mode.startswith('playing '):
                     await ws.send(disk or 'disk -')
                 last_disk = disk
-            if changed and model in ("nes", "famicom") and slots.POINTS.is_dir():
+            if (changed or region_changed) and model in ("nes", "famicom") and slots.POINTS.is_dir():
                 try:
                     await ws.send(await asyncio.to_thread(slots.masks, model))
                 except OSError as error:

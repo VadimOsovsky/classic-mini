@@ -144,41 +144,32 @@ test('Famicom language focus wraps independently of the radio selection and B ke
   assert.equal(new Panel(art, [], 2, 700, panel.options).index, 2)
 })
 
-test('NES switches between all eight factory languages by touch, D-pad and HUD buttons', () => {
+test('NES switches languages and requests a region change on separate rows', () => {
   const { panel, draw, text } = scene(2, [], undefined, {}, 'nes', 'ru')
   draw(300)
-  assert.equal(panel.index, 7)
+  assert.equal(panel.index, 0)
   assert.deepEqual(text.filter(([size]) => size === 'm'), [
-    ['m', 'English', 256, 216], ['m', 'Français', 256, 312],
-    ['m', 'Deutsch', 256, 408], ['m', 'Italiano', 256, 504],
-    ['m', 'Español', 784, 216], ['m', 'Nederlands', 784, 312],
-    ['m', 'Português (Europeu)', 784, 408], ['m', 'Русский', 784, 504],
+    ['m', 'Язык меню', 250, 312], ['m', 'Русский', 840, 312],
+    ['m', 'Регион игр', 250, 408], ['m', 'Америка', 840, 408],
   ])
-  assert.equal(panel.tap(640, 360), undefined)
-  assert.equal(panel.tap(610, 312), undefined)
+  assert.equal(panel.tap(610, 360), undefined)
   assert.equal(panel.tap(860, 600), undefined)
-  for (const [i, lang] of ['en', 'fr', 'de', 'it', 'es', 'nl', 'pt', 'ru'].entries()) {
-    const action = panel.tap(i < 4 ? 460 : 860, 216 + i % 4 * 96)
-    assert.equal(action, 'A')
-    panel.input(action!)
+  for (const lang of ['en', 'fr', 'de', 'it', 'es', 'nl', 'pt', 'ru']) {
+    assert.equal(panel.input('→'), 'click')
     assert.equal(panel.art.language, lang)
   }
-  panel.input('←')
-  assert.equal(panel.index, 3)
-  panel.input('→')
-  assert.equal(panel.index, 7)
-  const button = panel.tap(460, 216)
-  assert.equal(button, 'A')
-  assert.equal(panel.input(button!), 'click')
-  assert.equal(panel.art.language, 'en')
+  assert.equal(panel.tap(650, 312), '←')
+  assert.equal(panel.tap(1030, 312), '→')
+  panel.input('↓')
+  assert.equal(panel.input('→'), 'region')
+  assert.equal(panel.tap(650, 458, 100), '←')
+  panel.options.region = 'eu'
   draw(400)
-  assert.equal(panel.tap(920, 74), '↓')
+  assert.ok(text.some(([, value]) => value === 'Европа'))
   panel.input('↓', true, 410)
   assert.equal(panel.tick(910), 'cursor')
   panel.input('↓', false, 920)
-  assert.equal(panel.index, 2)
-  assert.equal(panel.tap(1160, 74), 'A')
-  assert.equal(panel.tap(1040, 74), 'B')
+  assert.equal(panel.index, 1)
   assert.equal(panel.art.model, 'nes')
 })
 

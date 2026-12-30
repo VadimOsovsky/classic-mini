@@ -81,6 +81,22 @@ async function assets(model: Model) {
   void licenses.then(text => { licenseText = text })
   const keys = data.catalogue.flatMap(({ code }) => [code, code + '_small'])
   await Promise.all(keys.map(async key => covers.set(key, await decode(path + 'covers/' + key + '.png'))))
+  const european = new Map<string, HTMLImageElement | undefined>()
+  async function loadEuropean(code: string) {
+    european.set(code, undefined)
+    // Optional scans can arrive after the first frame. Keep the factory strip dimensions.
+    const image = await decode(path + 'covers-eu/' + code + '.png')
+    const thumb = covers.get(code + '_small')!
+    const preview = document.createElement('canvas')
+    preview.width = thumb.naturalWidth
+    preview.height = thumb.naturalHeight
+    const ctx = preview.getContext('2d')!
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(image, 0, 0, preview.width, preview.height)
+    const small = await decode(preview.toDataURL())
+    european.set(code, image)
+    european.set(code + '_small', small)
+  }
   let language = menuLanguage(model, undefined)
   const art: Art = {
     model,
@@ -88,7 +104,12 @@ async function assets(model: Model) {
     get language() { return language },
     setLanguage(next) { language = menuLanguage(model, next) },
     get fonts() { return language === 'ja' ? fonts.ja : fonts.latin },
-    cover: (game, small) => covers.get(game.code + (small ? '_small' : ''))!,
+    cover(game, small) {
+      const key = game.code + (small ? '_small' : '')
+      if (!game.useEuropeanCover || !game.europeanCover) return covers.get(key)!
+      if (!european.has(game.code)) void loadEuropean(game.code).catch(() => { /* keep stock pair */ })
+      return european.get(key) ?? covers.get(key)!
+    },
     text: key => key === 'sys_copyright_oss_Text' ? licenseText
       : data.labels[language]?.[key] ?? data.labels.en?.[key] ?? key,
     sprite(ctx, name, x, y, width, height, shadow = true) {

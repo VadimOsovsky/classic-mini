@@ -8,5 +8,6 @@ export const assetRoot = root + 'mini/'
 export function socketUrl() {
   const endpoint = new URL(root + 'ws', document.baseURI)
   endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:'
+  endpoint.searchParams.set('region', '1')
   return endpoint
 }

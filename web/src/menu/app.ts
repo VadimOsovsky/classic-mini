@@ -1,5 +1,5 @@
 import type { Art, Game, Language } from './types.ts'
-import { menuLanguage, returnToMenu } from './language.ts'
+import { menuLanguage, regionalTitle, returnToMenu, type Region } from './language.ts'
 import { Navigation, type Action, type Selection } from './navigation.ts'
 import { drawHome, drawPlaying, drawReturnButton, entries, manualHit, pointHit, type Slots, type SuspendPoint } from './home.ts'
 import { pointErasure, slotTarget } from './suspend.ts'
@@ -10,7 +10,7 @@ import { sound } from './audio.ts'
 import { menuLayout } from './layout.ts'
 
 type History = Record<string, { playCount: number, recent: number }>
-export type MenuCommand = { type: 'manual' } | { type: 'slots', verifyHold?: boolean } |
+export type MenuCommand = { type: 'manual' } | { type: 'region', region: Region } | { type: 'slots', verifyHold?: boolean } |
   { type: 'launch' | 'resumePoint' } |
   { type: 'save' | 'resume' | 'lock' | 'delete', slot: number, id: string } |
   { type: 'move', slot: number, id: string, dest: number, other: string }
@@ -32,12 +32,14 @@ export class Menu {
   private hints: ReturnType<typeof drawHome> = []
   private saveTimer?: number
   private storageKey: string
+  private originals: Map<string, Game>
 
   constructor(canvas: HTMLCanvasElement, art: Art, games: Game[], request: (command: MenuCommand) => void) {
     this.request = request
     this.ctx = canvas.getContext('2d', { alpha: false })!
     this.ctx.imageSmoothingEnabled = false
     this.art = art
+    this.originals = new Map(games.map(game => [game.code, game]))
     this.storageKey = 'classic-mini.' + art.model
     // Match the observed Famicom catalogue order until the user chooses another.
     let initial: Selection & { history?: History, display?: DisplayMode, language?: Language, toggles?: boolean[],
@@ -77,6 +79,22 @@ export class Menu {
 
   get code() { return this.nav.games[this.nav.index].code }
   get display() { return this.options.display }
+  get region() { return this.options.region ?? 'us' }
+
+  setRegion(region: Region) {
+    if (this.art.model !== 'nes' || this.region === region) return
+    this.options.region = region
+    for (const game of this.nav.games) {
+      const stock = this.originals.get(game.code)!
+      const name = regionalTitle(game.code, region)
+      game.name = name ?? stock.name
+      game.title = name?.toLowerCase() ?? stock.title
+      game.useEuropeanCover = region === 'eu'
+    }
+    this.nav.refreshTitles()
+    this.setSlots()
+    this.describe()
+  }
   manual() {
     const game = this.nav.games[this.nav.index]
     return { code: game.code, title: game.name, language: this.art.language, back: this.art.text('sys_manual_hud_Back') }
@@ -329,6 +347,10 @@ export class Menu {
 
   private panelEffect(effect: ReturnType<Panel['input']>) {
     if (!effect) return
+    if (effect === 'region') {
+      this.request({ type: 'region', region: this.region === 'eu' ? 'us' : 'eu' })
+      return
+    }
     if (effect === 'click') {
       this.ctx.canvas.lang = this.art.language
       this.save()

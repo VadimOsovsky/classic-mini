@@ -1,5 +1,6 @@
 import { parseKey, parseState, screens, type Screen } from './power.ts'
 import { Menu, type MenuCommand } from './menu/app.ts'
+import type { Region } from './menu/language.ts'
 import { openManual } from './menu/manual.ts'
 import { blackOutMs, fadeFromBlack, motionEnabled } from './menu/motion.ts'
 import { music, onSoundChange, prepareAudio, setStandbySound, sound, unlock } from './menu/audio.ts'
@@ -36,6 +37,8 @@ let gesture: { x: number, y: number, id: number, held: boolean, target?: string 
 let suspended: (SuspendPoint & { model: string }) | undefined
 let slotsCode: string | undefined
 let masks: Record<string, number> = {}
+let region: Region = 'us'
+let regionTimer: number | undefined
 let editing: { ack: string, click: boolean } | undefined
 type Mode = 'sync' | 'menu' | 'requested' | 'launching' | 'playing'
 let mode: Mode = 'sync'
@@ -225,6 +228,11 @@ function setMode(next: Mode, code?: string) {
 
 function launchError(reason: string) {
   if (!menu || mode === 'sync') return
+  if (regionTimer !== undefined && ['region', 'region-point', 'busy', 'unavailable'].includes(reason)) {
+    window.clearTimeout(regionTimer)
+    regionTimer = undefined
+    if (reason === 'unavailable') reason = 'region'
+  }
   if (reason === 'disk') {
     clearDiskTimer()
     if (mode !== 'playing' || disk.hidden) return
@@ -267,6 +275,8 @@ function launchError(reason: string) {
   } else setMode('menu')
   clearError()
   label.textContent = reason === 'unavailable' ? 'Игра недоступна' :
+    reason === 'region' ? 'Не удалось сменить регион. Проверьте PAL-каталог на MiSTer' :
+    reason === 'region-point' ? 'Сначала сохраните временную точку' :
     reason === 'disk' ? 'Не удалось перевернуть дискету' :
     serviceSlot ? 'Нет свободного служебного слота MiSTer' :
     reason === 'slots' ? 'Не удалось загрузить сохранения' :
@@ -367,6 +377,22 @@ reset.addEventListener('click', () => {
   }
 })
 
+function confirmRegion(next: Region) {
+  if (regionTimer !== undefined) {
+    window.clearTimeout(regionTimer)
+    regionTimer = undefined
+    clearError()
+    sound('click')
+  }
+  if (region === next) return
+  region = next
+  masks = {}
+  slotsCode = undefined
+  menu?.setRegion(next)
+  menu?.setMasks(masks)
+  if (menu && mode === 'menu') request({ type: 'slots' })
+}
+
 function request(command: MenuCommand) {
   if (!menu || menu.savePending || document.hidden) return
   if (command.type === 'manual') {
@@ -390,6 +416,21 @@ function request(command: MenuCommand) {
   if (mode !== 'menu' && !(mode === 'playing' && command.type === 'slots')) return
   const model = label.dataset.state
   const code = menu.code
+  if (command.type === 'region') {
+    if (model !== 'nes' || regionTimer !== undefined) return
+    if (suspended) return launchError('region-point')
+    if (preview !== null) {
+      try { localStorage.setItem('classic-mini.preview.region', command.region) } catch { /* private tab */ }
+      confirmRegion(command.region)
+      sound('click')
+      return
+    }
+    if (socket?.readyState !== WebSocket.OPEN) return launchError('not-ready')
+    regionTimer = window.setTimeout(() => launchError('region'), 4000)
+    try { socket.send('region nes ' + command.region) } catch { launchError('region') }
+    return
+  }
+  if (regionTimer !== undefined && command.type !== 'slots') return
   if (command.type === 'slots' && preview !== null) {
     menu.setSlots([null, null, null, null])
     return
@@ -459,6 +500,12 @@ async function show(screen: Screen) {
   finishReveal()
   clearError()
   label.dataset.state = screen
+  window.clearTimeout(regionTimer)
+  regionTimer = undefined
+  region = 'us'
+  if (preview === 'nes') {
+    try { if (localStorage.getItem('classic-mini.preview.region') === 'eu') region = 'eu' } catch { /* private tab */ }
+  }
   masks = {}
   menu?.destroy()
   menu = undefined
@@ -483,6 +530,7 @@ async function show(screen: Screen) {
     const { art, games } = await preload(screen)
     if (label.dataset.state !== screen || menu) return
     menu = new Menu(canvas, art, games, request)
+    menu.setRegion(region)
     menu.setMasks(masks)
     label.hidden = true
     updateMenu()
@@ -536,6 +584,10 @@ function connect() {
     watchdog = window.setTimeout(lost, 6500)
     const data = event.data
     if (typeof data !== 'string') return
+    if (data === 'region us' || data === 'region eu') {
+      if (label.dataset.state === 'nes') confirmRegion(data === 'region eu' ? 'eu' : 'us')
+      return
+    }
     if (data.startsWith('disk ')) {
       if (mode !== 'playing' || label.dataset.state !== 'famicom') return
       const match = /^disk (CLV-P-H[A-Z]{3}J) ([1-9][0-9]*) ([AB])$/.exec(data)
@@ -628,7 +680,8 @@ function connect() {
     } else if (data.startsWith('launching ')) setMode('launching', data.slice(10))
     else if (data.startsWith('playing ')) setMode('playing', data.slice(8))
     else if (data.startsWith('error ')) launchError(data.slice(6))
-    else void show(parseState(data))
+    // Model announcements are single words. Ignore newer event types.
+    else if (!data.includes(' ')) void show(parseState(data))
   }
 }
 

@@ -47,7 +47,8 @@ class Socket {
   sent: string[] = []
   queries: string[] = []
   onmessage!: (event: { data: string }) => void
-  constructor() { sockets.push(this) }
+  url: URL
+  constructor(url: URL) { this.url = url; sockets.push(this) }
   receive(data: string) { this.onmessage({ data }) }
   send(data: string) {
     if (data.startsWith('slots ')) this.queries.push(data)
@@ -296,6 +297,36 @@ test('joining an existing game shows its card immediately without recording anot
   assert.equal(saved().history['CLV-P-HABVJ'].playCount, 1)
 })
 
+test('NES region follows MiSTer acknowledgements and reloads slots for the same card', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ code: 'CLV-P-NABVE' }))
+  const { canvas, window } = await open('menu-regions')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  assert.equal(ws.url.searchParams.get('region'), '1')
+  ws.receive('nes')
+  ws.receive('region eu')
+  ws.receive('future-event value')
+  ws.receive('menu')
+  await Promise.resolve()
+  assert.match(canvas.name, /^Probotector II/)
+  tap(canvas, 640, 60)
+  tap(canvas, 640, 60)
+  tap(canvas, 1030, 408)
+  assert.deepEqual(ws.sent, ['region nes us'])
+  assert.match(canvas.name, /^Probotector II/)
+  ws.receive('region us')
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  assert.deepEqual(ws.queries, ['slots nes CLV-P-NABVE', 'slots nes CLV-P-NABVE'])
+  tap(canvas, 650, 408)
+  ws.receive('error region')
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  tap(canvas, 650, 408)
+  ws.receive('region eu')
+  assert.match(canvas.name, /^Probotector II/)
+  assert.equal(ws.sent.at(-1), 'region nes eu')
+})
+
 test('language changes by controller and touch persist per model without launching a game', async t => {
   storage.clear()
   storage.set('classic-mini.nes', JSON.stringify({ language: 'ja', display: 'av' }))
@@ -321,7 +352,7 @@ test('language changes by controller and touch persist per model without launchi
   assert.equal(canvas.lang, 'en')
   tap(canvas, 640, 60)
   tap(canvas, 640, 60)
-  tap(canvas, 800, 504)
+  tap(canvas, 650, 312)
   assert.equal(canvas.lang, 'ru')
   assert.equal(JSON.parse(storage.get('classic-mini.nes')!).display, 'av')
   await power('famicom')
