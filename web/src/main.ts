@@ -401,10 +401,10 @@ function confirmRegion(next: Region) {
 
 function requestRegion(model: Model, next: Region) {
   if (regionTimer !== undefined) return
-  if (suspended) return handleError('region-point')
   if (preview) {
     preview.saveRegion(model, next)
     confirmRegion(next)
+    if (suspended) receivePoint(model, 'point -')
     sound('click')
     return
   }

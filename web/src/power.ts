@@ -22,7 +22,7 @@ export function errorText(reason: string, screen?: Screen) {
     case 'region': return screen === 'famicom'
       ? 'Не удалось сменить регион Famicom на MiSTer'
       : 'Не удалось сменить регион. Проверьте PAL-каталог на MiSTer'
-    case 'region-point': return 'Сначала сохраните временную точку'
+    case 'region-point': return 'Для смены региона на паузе обновите службу MiSTer'
     case 'disk': return 'Не удалось перевернуть дискету'
     case 'full': return 'Нет свободного служебного слота MiSTer'
     case 'slots': return 'Не удалось загрузить сохранения'

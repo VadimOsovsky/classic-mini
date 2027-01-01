@@ -71,6 +71,14 @@ export function bindMenuTouch(
   }
 
   function move(event: PointerEvent) {
+    if (!gesture && event.pointerType === 'mouse' && !event.buttons) {
+      const scene = current()
+      if (scene && !scene.playing) {
+        const { x, y } = coords(event, scene.menu)
+        scene.menu.focusLanguageRow(x, y)
+      }
+      return
+    }
     if (!gesture || gesture.id !== event.pointerId) return
     const { menu, start, kind } = gesture
     const { x, y, time } = coords(event, menu)

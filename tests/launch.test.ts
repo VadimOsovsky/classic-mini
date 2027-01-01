@@ -32,7 +32,8 @@ const hooks = registerHooks({
               palette: ['', '#fff'], mask: Array(126).fill(' '.repeat(21)) },
             previews: { pixel: { naturalWidth: 256, naturalHeight: 240 }, analog: { naturalWidth: 512, naturalHeight: 224 } },
             text: key => key, sprite(ctx, name) { ctx.canvas.sprites.push(name) }, animation(name) { return name },
-            fonts: { measure: () => 10, wrap: (_, text) => [text], lineHeight: () => 28, draw() {} },
+            fonts: { measure: () => 10, wrap: (_, text) => [text], lineHeight: () => 28,
+              draw(ctx, size, text) { ctx.canvas.labels?.push(text) } },
             cover: () => ({ naturalWidth: 40, naturalHeight: 28 }) }
           const codes = model === 'nes' ? ['CLV-P-NAAAE', 'CLV-P-NABVE'] : ['CLV-P-HAAUJ', 'CLV-P-HABVJ']
           const games = codes.map(code => ({
@@ -94,6 +95,7 @@ async function open(query: string) {
   let resize: (entries: unknown[]) => void
   const canvas = Object.assign(new EventTarget(), {
     hidden: true, width: 1280, height: 720, name: '', lang: '', style: { opacity: '', filter: '' }, sprites: [] as string[],
+    labels: [] as string[],
     rect: { left: 0, top: 0, width: 1280, height: 720 },
     resize(width: number, height: number) {
       const w = Math.min(width, height * 16 / 9)
@@ -515,18 +517,77 @@ test('Dendy sync before preload keeps suspend points on AV and legacy Famicom fa
   await Promise.resolve()
   tap(canvas, 640, 60)
   tap(canvas, 650, 408)
-  assert.equal(label.textContent, 'Сначала сохраните временную точку')
+  assert.ok(label.hidden)
+  assert.deepEqual(ws.sent, ['region famicom jp'])
+  ws.receive('error settings')
   press(ws, PAD_B)
   press(ws, PAD_B)
   press(ws, 707)
   press(ws, 315)
-  assert.deepEqual(ws.sent, ['resume famicom CLV-P-HABVJ av'])
+  assert.deepEqual(ws.sent, ['region famicom jp', 'resume famicom CLV-P-HABVJ av'])
   ws.receive('off')
   ws.receive('famicom')
   ws.receive('menu')
   await Promise.resolve()
   press(ws, 315)
-  assert.equal(ws.sent[1], 'launch famicom ' + canvas.name + ' rgb')
+  assert.equal(ws.sent[2], 'launch famicom ' + canvas.name + ' rgb')
+})
+
+test('region change warns in advance and clears the hint when MiSTer drops the point', async t => {
+  storage.clear()
+  storage.set('classic-mini.nes', JSON.stringify({ language: 'ru' }))
+  const { window, canvas, label, tick } = await open('nes-region-point')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('point CLV-P-NAAAE 7 -')
+  ws.receive('menu')
+  await Promise.resolve()
+  tap(canvas, 640, 60)
+  tick(performance.now() + 300)
+  assert.ok(!canvas.labels.some(text => text.includes('пропадёт')))
+  press(ws, 707)
+  tick(performance.now() + 330)
+  assert.ok(canvas.labels.some(text => text.includes('сохранение пропадёт')))
+  tap(canvas, 1030, 408)
+  assert.ok(label.hidden)
+  assert.deepEqual(ws.sent, ['region nes eu'])
+  ws.receive('region eu')
+  ws.receive('point -')
+  canvas.labels.length = 0
+  tick(performance.now() + 400)
+  assert.ok(canvas.labels.includes('Европа'))
+  assert.ok(!canvas.labels.some(text => text.includes('пропадёт')))
+  press(ws, PAD_A)
+  assert.deepEqual(ws.sent, ['region nes eu', 'region nes us'])
+})
+
+test('preview switches region in one tap and drops the temporary point without a dialog', async t => {
+  storage.clear()
+  storage.set('classic-mini.famicom', JSON.stringify({ language: 'ru' }))
+  const { window, canvas, label, reset, tick } = await open('?preview=famicom&playing=1&test=region-point')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  reset.click()
+  // Reset ignores a second tap for 350 ms.
+  const ready = performance.now() + 400
+  t.mock.method(performance, 'now', () => ready)
+  tap(canvas, 640, 60)
+  const hover = (clientY: number) => canvas.dispatchEvent(Object.assign(new Event('pointermove'), {
+    pointerType: 'mouse', buttons: 0, clientX: 650, clientY,
+  }))
+  hover(408)
+  tick(performance.now() + 300)
+  assert.ok(canvas.labels.some(text => text.includes('пропадёт')))
+  canvas.labels.length = 0
+  hover(312)
+  tick(performance.now() + 320)
+  assert.ok(!canvas.labels.some(text => text.includes('пропадёт')))
+  hover(408)
+  tap(canvas, 1030, 408)
+  tick(performance.now() + 400)
+  assert.ok(label.hidden)
+  assert.ok(canvas.labels.includes('Денди'))
+  assert.ok(!canvas.labels.some(text => text.includes('пропадёт')))
 })
 
 test('Famicom heartbeats keep Dendy, while a new legacy connection defaults to Japan', async t => {

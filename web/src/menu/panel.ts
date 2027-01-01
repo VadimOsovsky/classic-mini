@@ -1,6 +1,6 @@
 import type { Art, Game, Language } from './types.ts'
 import { box, help, local, topButtons, type HintArea } from './hud.ts'
-import { displayNames, languageChoices, languageName, regionLabels, regions, type Region } from './language.ts'
+import { displayNames, languageChoices, languageName, regionHint, regionLabels, regions, type Region } from './language.ts'
 import { Notices } from './notices.ts'
 import { duration, enter, exit, motionEnabled } from './motion.ts'
 
@@ -182,6 +182,14 @@ export class Panel {
     return true
   }
 
+  focusLanguageRow(x: number, y: number, extra = 0) {
+    if (!this.languages || this.leaving !== undefined || x < 220 || x > 1060) return false
+    const index = languageY.findIndex(row => Math.abs(y - extra / 2 - row) <= 36)
+    if (index < 0) return false
+    this.index = index
+    return true
+  }
+
   tap(x: number, y: number, extra = 0) {
     if (this.leaving !== undefined) return
     if (this.dialog && this.dialog.leaving === undefined) {
@@ -199,19 +207,13 @@ export class Panel {
       return [this.icon === 'btn_display' ? '→' : '↓', 'B', 'A'][i]
     }
     if (this.notices) return this.notices.tap(x, y)
+    if (this.focusLanguageRow(x, y, extra)) return x < 840 ? '←' : '→'
     y -= extra / 2
     if (this.icon === 'btn_display' && y >= 216 && y <= 576) {
       const i = video.findIndex(item => Math.abs(x - item.x) <= 180)
       if (i < 0) return
       this.index = i
       return 'A'
-    }
-    if (this.languages) {
-      if (x < 220 || x > 1060) return
-      const index = languageY.findIndex(row => Math.abs(y - row) <= 36)
-      if (index < 0) return
-      this.index = index
-      return x < 840 ? '←' : '→'
     }
     if (this.icon === 'btn_option' && x >= 352 && x <= 880) {
       const index = settings.findIndex((_, i) => Math.abs(y - (228 + i * 72)) <= 30)
@@ -253,7 +255,7 @@ export class Panel {
     this.art.sprite(ctx, selected ? 'radiobtn_on' : 'radiobtn_off', x - half, y - half, half * 2, half * 2)
   }
 
-  private language(ctx: Context, elapsed: number) {
+  private language(ctx: Context, elapsed: number, hasPoint: boolean) {
     const { art, index } = this
     const labels = regionLabels(art.model, art.language)
     const values = [languageName(art.language), labels[this.options.region === regions[art.model][1] ? 3 : 2]]
@@ -269,6 +271,10 @@ export class Panel {
       ctx.drawImage(art.optionArrows, 0, row, 5, 9, 642, y - 13, 15, 27)
       ctx.drawImage(art.optionArrows, 5, row, 5, 9, 1023, y - 13, 15, 27)
     })
+    if (hasPoint && index === 1) {
+      art.fonts.draw(ctx, 's', regionHint[art.language], 250, languageY[1] + 72,
+        { valign: 'middle', color: '#ffcf70', maxWidth: 780 })
+    }
   }
 
   private display(ctx: Context, elapsed: number) {
@@ -349,7 +355,7 @@ export class Panel {
     ctx.restore()
   }
 
-  draw(ctx: Context, ms: number, extra = 0) {
+  draw(ctx: Context, ms: number, extra = 0, hasPoint = false) {
     const { icon, start, leaving } = this
     const progress = leaving === undefined ? enter(ms - start) : enter(leaving - start) * (1 - exit(ms - leaving))
     if (progress <= 0) return
@@ -361,7 +367,7 @@ export class Panel {
     if (!this.notices) ctx.translate(0, extra / 2)
     if (icon === 'btn_display') this.display(ctx, ms - start)
     else if (icon === 'btn_option') this.settings(ctx, ms)
-    else if (this.languages) this.language(ctx, ms - start)
+    else if (this.languages) this.language(ctx, ms - start, hasPoint)
     else if (this.notices) this.notices.draw(ctx, ms - start, extra)
     ctx.restore()
   }

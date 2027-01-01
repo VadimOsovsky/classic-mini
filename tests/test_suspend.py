@@ -118,7 +118,7 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             tablet.distribute(sock)
             launch.reset.assert_called_once()
 
-    async def test_region_requires_menu_catalogue_and_no_unsaved_point(self):
+    async def test_region_discards_point_only_after_switching_to_a_valid_catalogue(self):
         async def message(text):
             yield text
 
@@ -133,15 +133,15 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             await tablet.receive(message('region nes eu'), queue)
             self.assertEqual(queue.get_nowait(), b'error busy')
             self.exit_game()
+            point = suspend.Point('nes', 'CLV-P-NAAAE', 42, self.state, b'')
+            self.service.point = point
             await tablet.receive(message('region nes eu'), queue)
             self.assertEqual(queue.get_nowait(), b'error region')
+            self.assertIs(self.service.point, point)
             (self.root / pal.MANIFEST).write_text(json.dumps({'CLV-P-' + key: {} for key in pal.EUROPE}))
-            self.service.point = self.point
-            await tablet.receive(message('region nes eu'), queue)
-            self.assertEqual(queue.get_nowait(), b'error region-point')
-            self.service.point = None
             self.assertEqual(pal.region(self.root), 'us')
             await tablet.receive(message('region nes eu'), queue)
+            self.assertIsNone(self.service.point)
             notify.assert_called_once_with(b'region')
             self.assertEqual(pal.region(self.root), 'eu')
             current.return_value = 'famicom'
@@ -152,7 +152,7 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             await tablet.receive(message('region nes us'), queue)
             self.assertEqual(pal.region(self.root), 'us')
 
-    async def test_famicom_region_is_independent_and_requires_no_unsaved_point(self):
+    async def test_famicom_region_discards_only_the_temporary_point_and_keeps_the_core_paused(self):
         async def message(text):
             yield text
 
@@ -167,23 +167,34 @@ class Suspension(unittest.IsolatedAsyncioTestCase):
             await tablet.load_settings(self.model)
             await tablet.receive(message('region famicom dendy'), queue)
             self.assertEqual(queue.get_nowait(), b'error busy')
-            self.exit_game()
+            self.service.pause_pid = '123'
+            self.service.paused = self.service.point = self.point
+            revision = slots.save(self.point, 0, '-')
             await tablet.receive(message('region famicom eu'), queue)
             self.assertEqual(queue.get_nowait(), b'error region')
-            self.service.point = self.point
-            await tablet.receive(message('region famicom dendy'), queue)
-            self.assertEqual(queue.get_nowait(), b'error region-point')
+            await tablet.receive(message('region famicom jp'), queue)
+            self.assertIs(self.service.point, self.point)
+            with patch.object(tablet.mini_settings, 'write', side_effect=OSError('read only')):
+                await tablet.receive(message('region famicom dendy'), queue)
+            self.assertEqual(queue.get_nowait(), b'error settings')
+            self.assertIs(self.service.point, self.point)
             self.assertEqual(pal.region(self.root, self.model), 'jp')
-            self.service.point = None
-            self.service.registered = (0, slots.save(self.point, 0, '-'))
+            notify.reset_mock()
             await tablet.receive(message('region famicom dendy'), queue)
             notify.assert_called_once_with(b'region')
-            self.assertIsNone(self.service.registered)
+            self.assertIsNone(self.service.point)
+            self.assertTrue(self.service.held())
+            self.assertEqual(self.service.mode(), 'menu')
             self.assertEqual(pal.region(self.root, self.model), 'dendy')
             await tablet.receive(message('region famicom jp'), queue)
             self.assertTrue(queue.empty())
+            self.assertIsNone(self.service.point)
+            self.assertEqual(slots.load(self.model, self.code, 0, revision).state, self.state)
             self.assertEqual(pal.region(self.root, self.model), 'jp')
             self.assertEqual(pal.region(self.root), 'eu')
+            self.service.registered = (0, revision)
+            await tablet.receive(message('region famicom dendy'), queue)
+            self.assertIsNone(self.service.registered)
 
     def test_restart_after_region_change_keeps_loaded_game_in_its_own_slots(self):
         for original, other in [('jp', 'dendy'), ('dendy', 'jp')]:

@@ -31,9 +31,9 @@ function scene(top: number, games: Game[] = [], fonts?: Fonts, labels: Record<st
   }
   art.fonts.draw = (_, size, value, x, y) => text.push([size, value, x, y])
   const panel = new Panel(art, games, top, 0, { display: 'rgb', toggles: [true, false, false] })
-  const draw = (ms: number) => {
+  const draw = (ms: number, hasPoint = false) => {
     shifts.length = sprites.length = text.length = 0
-    panel.draw(ctx, ms)
+    panel.draw(ctx, ms, 0, hasPoint)
   }
   return { panel, draw, shifts, sprites, text }
 }
@@ -216,6 +216,26 @@ test('NES switches languages and requests a region change on separate rows', () 
   panel.input('↓', false, 920)
   assert.equal(panel.index, 1)
   assert.equal(panel.art.model, 'nes')
+})
+
+test('a temporary point warns before a region change without disabling the controls', () => {
+  for (const model of ['nes', 'famicom'] as const) {
+    const { panel, draw, text, sprites } = scene(2, [], undefined, {}, model, 'ru')
+    draw(300, true)
+    assert.ok(!text.some(([, value]) => value.includes('пропадёт')))
+    panel.input('↓')
+    draw(320, true)
+    assert.ok(text.some(([size, value, , y]) => size === 's' && value.includes('сохранение пропадёт') && y > 444))
+    assert.ok(!sprites.some(([name]) => name === 'icon_lock'))
+    assert.equal(panel.input(panel.tap(1030, 408)!), 'region')
+    assert.equal(panel.input('←'), 'region')
+    assert.equal(panel.input('A'), 'region')
+    draw(400)
+    assert.ok(!text.some(([, value]) => value.includes('пропадёт')))
+    panel.input('↑')
+    draw(420, true)
+    assert.ok(!text.some(([, value]) => value.includes('пропадёт')))
+  }
 })
 
 test('NES option arrows have solid pixels on both rows at fractional tablet scales', async () => {

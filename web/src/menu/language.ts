@@ -25,6 +25,18 @@ export function regionLabels(model: Model, language: Language) {
   return nesLabels[language === 'ja' ? 'en' : language]
 }
 
+export const regionHint: Record<Language, string> = {
+  ja: 'リージョンを変更すると、未保存の中断ポイントが消えます。',
+  en: 'Changing the region will discard your unsaved suspend point.',
+  fr: 'Changer de région effacera le point de suspension non enregistré.',
+  de: 'Beim Regionswechsel geht der ungespeicherte Fortsetzungspunkt verloren.',
+  it: 'Cambiando regione perderai il punto di sospensione non salvato.',
+  es: 'Si cambias de región, perderás el punto de suspensión sin guardar.',
+  nl: 'Als je van regio wisselt, verlies je het niet-opgeslagen onderbrekingspunt.',
+  pt: 'Se mudares de região, perderás o ponto de suspensão não guardado.',
+  ru: 'При смене региона временное сохранение пропадёт.',
+}
+
 const europeanTitles: Record<string, string> = {
   'CLV-P-NXCOE': 'Probotector',
   'CLV-P-NABVE': 'Probotector II - Return of the Evil Forces',

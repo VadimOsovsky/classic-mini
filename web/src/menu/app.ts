@@ -309,7 +309,7 @@ export class Menu {
       })
       this.erasure?.(ctx, art, ms)
     }
-    panel?.draw(ctx, ms, nav.layout.extra)
+    panel?.draw(ctx, ms, nav.layout.extra, !!this.point)
   }
 
   // Continuous motion follows every display refresh. Once everything has
@@ -520,6 +520,13 @@ export class Menu {
     return [this.code, mode, dialogAt, source, slots?.[source ?? slot]?.id, slot, target, slots?.[dest]?.id].join('/')
   }
 
+  focusLanguageRow(x: number, y: number) {
+    const panel = this.panel
+    if (!panel) return
+    const before = panel.index
+    if (panel.focusLanguageRow(x, y, this.nav.layout.extra) && panel.index !== before) this.lastIdleFrame = undefined
+  }
+
   // Capture an overwrite from pointerdown. Its pointerup must never become
   // a second tap (possibly a resume if the server already confirmed it).
   beginTouch(x: number, y: number, time: number) {
@@ -530,6 +537,7 @@ export class Menu {
       return true
     }
     if (this.pendingEdit) return true
+    this.focusLanguageRow(x, y)
     if (this.panel?.beginTouch(x, y, this.nav.layout.extra)) {
       this.input('A', true, 4)
       return true

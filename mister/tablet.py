@@ -113,12 +113,11 @@ async def change_region(model, region):
     async with settings.lock:
         if current() != model or LAUNCH.task or LAUNCH.saving or LAUNCH.mode() != 'menu':
             return 'busy'
-        if LAUNCH.point:
-            return 'region-point'
         try:
             # A pending swap must finish under its original region.
             slots.recover()
             nes_pal.check_region(region, slots.POINTS.parent, model)
+            changed = region != nes_pal.region(slots.POINTS.parent, model)
         except (OSError, ValueError):
             return 'region'
         # Keep launches and edits on the old slot set until USB confirms the write.
@@ -127,7 +126,10 @@ async def change_region(model, region):
             await settings.save({'region': region})
             if SETTINGS is not settings or current() != model:
                 return 'settings'
-            LAUNCH.select_region(model, region)
+            if changed:
+                LAUNCH.select_region(model, region)
+                # Keep the FPGA paused behind the menu, as after a slot save.
+                LAUNCH.point = None
             broadcast(b'region')
         except mini_settings.ERRORS as error:
             print('Classic Mini region save failed:', error, flush=True)
