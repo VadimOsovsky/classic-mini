@@ -1,0 +1,83 @@
+/* The Dendy calibration panel sits on the tablet only. Keep the existing
+   reset button, disk and manual in their usual positions. */
+#tune {
+  grid-area: 1 / 1;
+  position: relative;
+  top: clamp(72px, min(12cqw, 21cqh), 146px);
+  display: flex;
+  align-items: center;
+  gap: .6em;
+  min-height: 48px;
+  padding: .5em 1.15em;
+  border: 2px solid #fff;
+  background: #122345;
+  box-shadow: 4px 4px #000;
+  color: #fff;
+  font-size: clamp(16px, min(2.1cqw, 3.8cqh), 26px);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+#tune[hidden], #reset[hidden] ~ #tune, #reset:disabled ~ #tune { display: none; }
+#tune::before {
+  content: '';
+  width: 1em;
+  height: .85em;
+  background: linear-gradient(90deg, #ff635c 30%, transparent 30% 35%, #51ec92 35% 65%, transparent 65% 70%, #68abff 70%);
+}
+#tune-panel {
+  margin: auto;
+  padding: clamp(5px, 2cqh, 18px) clamp(10px, 3cqw, 26px);
+  width: min(560px, 100cqw - 16px);
+  height: fit-content;
+  max-height: calc(100cqh - 12px);
+  grid-template-rows: auto;
+  gap: clamp(2px, 1cqh, 8px);
+  font-size: clamp(15px, min(4.5cqw, 4.5cqh), 24px);
+  border: 3px solid white;
+  overscroll-behavior: contain;
+}
+#tune-panel::backdrop { background: #000a; }
+#tune, #tune-panel {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#tune-title {
+  color: #2bfffe;
+  text-align: center;
+  padding-bottom: .2em;
+}
+#tune-panel .tune-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) clamp(48px, 14cqw, 80px) 2.8em clamp(48px, 14cqw, 80px);
+  background: #122345;
+}
+#tune-panel label { padding-left: .55em; }
+#tune-panel output { min-width: 0; }
+#tune-panel button {
+  background: #19427d;
+  height: clamp(44px, 11cqh, 66px);
+  padding: 0;
+  touch-action: none;
+}
+#tune-panel .tune-row button::before {
+  content: '';
+  width: 15px;
+  height: 27px;
+  background: currentColor;
+  clip-path: path('M0 0h3v3h3v3h3v3h3v3h3v3h-3v3h-3v3h-3v3h-3v3H0Z');
+}
+#tune-panel .tune-row button:first-of-type::before { transform: scaleX(-1); }
+#tune-panel .tune-actions { display: flex; gap: .5em; margin-top: .2em; }
+#tune-panel .tune-actions button { flex: 1; }
+#tune-panel #tune-zero { background: #333; }
+#tune-panel button:disabled { color: #7d93ae; background: #182b47; }
+#tune-panel button:enabled:active, #tune:active { background: #0073ef; translate: 0 0; }
+#tune-panel [role="alert"] { color: #ffcf70; text-align: center; }
+#tune-panel [role="alert"]:empty { display: none; }
+@media (max-width: 360px) {
+  #tune-panel { font-size: 14px; padding-inline: 5px; }
+  #tune-panel label { padding-left: 4px; }
+}

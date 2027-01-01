@@ -127,6 +127,32 @@ async function open(query: string) {
     hidden: true, disabled: false, dataset: {} as Record<string, string>, ariaLabel: '',
     querySelector: () => resetCanvas, click() { this.dispatchEvent(new Event('click')) },
   })
+  const button = () => Object.assign(new EventTarget(), {
+    hidden: true, disabled: false, textContent: '', ariaLabel: '',
+    click(detail = 0) { this.dispatchEvent(Object.assign(new Event('click'), { detail })) },
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ top: 0, bottom: 60, left: 0, right: 60 }),
+    pointer(type: string, x = 20) {
+      this.dispatchEvent(Object.assign(new Event(type), {
+        isPrimary: true, button: 0, pointerId: 7, clientX: x, clientY: 20,
+      }))
+    },
+  })
+  const tune = button()
+  const rows = Array.from({ length: 5 }, () => {
+    const output = { value: '' }, label = { textContent: '' }, buttons = [button(), button()]
+    return { output, label, buttons, querySelectorAll: () => buttons,
+      querySelector: (tag: string) => tag === 'label' ? label : output }
+  })
+  const zero = button(), done = button(), alert = { textContent: '' }
+  const panel = Object.assign(new EventTarget(), {
+    open: false, rows, zero, done, alert,
+    showModal() { this.open = true },
+    close() { this.open = false; this.dispatchEvent(new Event('close')) },
+    querySelectorAll: () => rows,
+    querySelector: (tag: string) => tag === '#tune-zero' ? zero : tag === '#tune-close' ? done :
+      tag === '#tune-title' ? {} : alert,
+  })
   const fields: Record<string, { textContent?: string, onclick?: () => void }> = {}
   let zoomed = false
   const stage = Object.assign(new EventTarget(), {
@@ -155,6 +181,7 @@ async function open(query: string) {
     document: Object.assign(new EventTarget(), {
       baseURI: 'http://example.test/', hidden: false,
       querySelector: (tag: string) => tag === 'canvas' ? canvas : tag === 'dialog' ? dialog :
+        tag === '#tune' ? tune : tag === '#tune-panel' ? panel :
         tag === '#blackout' ? blackout : tag === '#standby' ? standby : tag === '#speaker' ? speaker :
         tag === '#reset' ? reset : tag === '#disk' ? disk : label,
       createElement: () => ({ style: { setProperty() {} } }),
@@ -165,8 +192,125 @@ async function open(query: string) {
     localStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
   })
   await import('../web/src/main.ts?' + query)
-  return { canvas, label, window, dialog, reset, disk, standby, speaker, blackout, fades, tick: (ms: number) => frame?.(ms) }
+  return { canvas, label, window, dialog, reset, disk, tune, panel, standby, speaker, blackout, fades, tick: (ms: number) => frame?.(ms) }
 }
+
+test('Dendy tuning requires a live AV snapshot and cannot leak into a different session', async t => {
+  storage.clear()
+  storage.set('classic-mini.famicom', JSON.stringify({ language: 'ru' }))
+  const { tune, panel, reset, window } = await open('dendy-live')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  const packet = 'dendy-tune CLV-P-HAAUJ 87 '
+  ws.receive('famicom')
+  await Promise.resolve()
+  ws.receive('playing CLV-P-HAAUJ')
+  ws.receive(packet + '0 0 0 0 0')
+  assert.ok(tune.hidden) // Japan
+  ws.receive('region dendy')
+  ws.receive('dendy-tune CLV-P-HABVJ 87 0 0 0 0 0')
+  for (const invalid of ['1 1 1 1', '1 1 1 1 8', '-9 0 0 0 0', 'a 1 1 1 1', '1 1 1 1 1 1']) {
+    ws.receive(packet + invalid)
+  }
+  assert.ok(tune.hidden)
+  ws.receive(packet + '0 0 0 0 0')
+  assert.ok(!tune.hidden)
+  assert.equal(tune.textContent, 'Отладка')
+  tune.click()
+  assert.ok(panel.open && !reset.disabled)
+  assert.deepEqual(panel.rows.map(r => r.label.textContent), ['Красный', 'Зелёный', 'Синий', 'Яркость', 'Насыщенность'])
+  const red = panel.rows[0].buttons[0]
+  red.pointer('pointerdown')
+  red.pointer('pointerup')
+  red.click(1)
+  assert.equal(panel.rows[0].output.value, '-1')
+  red.click()
+  panel.rows[1].buttons[1].click()
+  assert.equal(panel.rows[1].output.value, '+1')
+  assert.deepEqual(ws.sent, [packet + '-1 0 0 0 0'])
+  ws.receive(packet + '-1 0 0 0 0')
+  assert.equal(panel.rows[0].output.value, '-2')
+  assert.equal(ws.sent[1], packet + '-2 1 0 0 0')
+  ws.receive(ws.sent[1])
+  panel.zero.click()
+  assert.equal(ws.sent[2], packet + '0 0 0 0 0')
+  ws.receive(ws.sent[2])
+  panel.done.click()
+  assert.ok(!panel.open && !reset.disabled)
+  tune.click()
+  red.click()
+  red.click()
+  ws.receive('dendy-tune CLV-P-HAAUJ 88 1 -2 0 3 4')
+  assert.ok(!panel.open)
+  assert.equal(ws.sent.length, 4)
+  tune.click()
+  panel.rows[2].buttons[1].click()
+  assert.equal(ws.sent[4], 'dendy-tune CLV-P-HAAUJ 88 1 -2 1 3 4')
+  ws.receive('dendy-tune -')
+  assert.ok(!panel.open && tune.hidden)
+  ws.receive(packet + '0 0 0 0 0')
+  tune.click()
+  ws.receive('menu')
+  assert.ok(!panel.open && tune.hidden)
+  ws.receive(packet + '1 2 3 4 5')
+  assert.ok(tune.hidden)
+  assert.ok(ws.sent.every(s => s.startsWith('dendy-tune ')))
+})
+
+test('held tuning arrows stop on cancel, leaving the button, failure, timeout and disconnect', async t => {
+  storage.clear()
+  storage.set('classic-mini.famicom', JSON.stringify({ language: 'ja' }))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { tune, panel, window } = await open('dendy-repeat')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  const packet = 'dendy-tune CLV-P-HAAUJ 91 '
+  ws.receive('famicom')
+  await Promise.resolve()
+  ws.receive('region dendy')
+  ws.receive('playing CLV-P-HAAUJ')
+  ws.receive(packet + '-8 0 0 0 4')
+  tune.click()
+  assert.equal(tune.textContent, 'Отладка')
+  assert.equal(panel.rows[4].label.textContent, 'Насыщенность')
+  assert.equal(panel.zero.textContent, 'Сбросить')
+  assert.equal(panel.done.textContent, 'Готово')
+  assert.ok(panel.rows[0].buttons[0].disabled)
+  const up = panel.rows[4].buttons[1], down = panel.rows[4].buttons[0]
+  up.pointer('pointerdown')
+  assert.equal(ws.sent[0], packet + '-8 0 0 0 5')
+  t.mock.timers.tick(400)
+  t.mock.timers.tick(130)
+  assert.ok(up.disabled)
+  assert.equal(panel.rows[4].output.value, '+7')
+  ws.receive(ws.sent[0])
+  assert.equal(ws.sent[1], packet + '-8 0 0 0 7')
+  ws.receive(ws.sent[1])
+  for (const type of ['pointermove', 'pointercancel', 'lostpointercapture', 'pointerup']) {
+    down.pointer('pointerdown')
+    down.pointer(type, 80)
+    const sent = ws.sent.length
+    ws.receive(ws.sent.at(-1)!)
+    t.mock.timers.tick(500)
+    assert.equal(ws.sent.length, sent)
+  }
+  down.pointer('pointerdown')
+  ws.receive('dendy-tune-failed')
+  ws.receive(packet + '-8 0 0 0 3')
+  assert.equal(panel.alert.textContent, 'Не удалось применить настройки')
+  assert.equal(panel.rows[4].output.value, '+3')
+  down.click()
+  assert.equal(panel.alert.textContent, '')
+  t.mock.timers.tick(6000)
+  assert.ok(panel.alert.textContent)
+  assert.equal(panel.rows[4].output.value, '+3')
+  down.pointer('pointerdown')
+  ws.onclose()
+  const count = ws.sent.length
+  t.mock.timers.tick(500)
+  assert.ok(tune.hidden && !panel.open)
+  assert.equal(ws.sent.length, count)
+})
 
 test('disk control follows the active session and flips only on acknowledgement', async t => {
   storage.clear()

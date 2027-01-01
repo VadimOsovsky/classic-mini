@@ -28,6 +28,7 @@ export function createPreview(search: string, development: boolean) {
   const screen: Screen = development && (isModel(requested) || requested === 'stopping' || requested === 'off')
     ? requested : 'unknown'
   const saver = development && params.get('saver') === '1'
+  const tune = screen === 'famicom' && params.get('tune') === '1'
 
   // The URL seeds the initial game only. Reconnecting resumes the most recent launch.
   let session = params.get('playing') === '1'
@@ -50,5 +51,5 @@ export function createPreview(search: string, development: boolean) {
     return { model, code, since, seconds }
   }
 
-  return { screen, saver, get session() { return session }, request, pause, readRegion, saveRegion }
+  return { screen, saver, tune, get session() { return session }, request, pause, readRegion, saveRegion }
 }

@@ -3,6 +3,7 @@ import { errorText, isModel, parseKey, parseState, screens, type Key, type Scree
 import { createPreview } from './preview.ts'
 import { gameCode, parseDisk, parseMasks, parsePoint, parseSlots } from './protocol.ts'
 import { createTransitions, type Mode } from './transitions.ts'
+import { bindDendyTune } from './tune.ts'
 import { Menu, type GameCommand, type MenuCommand } from './menu/app.ts'
 import { preload, warmup } from './menu/art.ts'
 import { music, onSoundChange, prepareAudio, sound, unlock } from './menu/audio.ts'
@@ -29,6 +30,16 @@ shutdown.src = assetRoot + 'shutdown.png'
 const development = import.meta.env.DEV
 const preview = createPreview(location.search, development)
 const connection = new MisterConnection()
+const tune = bindDendyTune(reset, message => {
+  if (preview?.tune) {
+    queueMicrotask(() => receive(message))
+    return true
+  }
+  return connection.send(message)
+}, () => {
+  touch.reset()
+  clearError()
+})
 let retry: number | undefined
 let currentScreen: Screen | undefined
 let mode: Mode = 'sync'
@@ -159,6 +170,7 @@ function leaveMenu(next: Mode) {
 
 function setMode(next: Mode, code?: string) {
   if (next === mode && code === launchCode) return
+  tune.clear()
   const returning = mode === 'playing' && next === 'menu'
   transitions.change(mode, next, menu)
   if (reset.disabled && next === 'menu') {
@@ -391,6 +403,7 @@ function confirmRegion(next: Region) {
     sound('click')
   }
   if (region === next) return
+  tune.clear()
   region = next
   masks = {}
   slotsCode = undefined
@@ -606,6 +619,10 @@ function connect() {
     setMode('menu')
     show(preview.screen)
     if (preview.session) setMode('playing', preview.session.code)
+    if (preview.tune && preview.session?.code) {
+      confirmRegion('dendy')
+      receive(`dendy-tune ${preview.session.code} 1 0 0 0 0 0`)
+    }
     return
   }
   // A wakeup can reuse the same menu. Start each socket with Japan in
@@ -701,6 +718,12 @@ function receiveMenu(code: string) {
 
 function receive(message: string) {
   if (message === 'menu') return receiveMenu('')
+  if (message === 'dendy-tune-failed' || message.startsWith('dendy-tune ')) {
+    if (mode === 'playing' && currentScreen === 'famicom' && region === 'dendy' && launchCode) {
+      tune.receive(message, launchCode)
+    }
+    return
+  }
   // Only single words announce a screen. Ignore unknown event types.
   const separator = message.indexOf(' ')
   if (separator < 0) return show(parseState(message))
