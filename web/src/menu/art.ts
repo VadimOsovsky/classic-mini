@@ -4,6 +4,7 @@ import { menuLanguage } from './language.ts'
 import analogPreview from './previews/analog.png'
 import pixelPreview from './previews/pixel.png'
 import optionArrowsUrl from './option-arrows.png'
+import registrationFrameUrl from './registration-frame.png'
 import { assetRoot, bounded } from '../connection.ts'
 
 interface AtlasEntry {
@@ -175,6 +176,7 @@ function loadInterface(model: Model) {
     decode(analogPreview),
     decode(pixelPreview),
     decode(optionArrowsUrl),
+    model === 'famicom' ? decode(registrationFrameUrl) : undefined,
   ])
 }
 
@@ -199,7 +201,7 @@ export function warmup() {
 
 export async function preload(model: Model) {
   const path = assetRoot + model + '/'
-  const [{ data, covers }, [atlas, fonts, analog, pixel, optionArrows]] = await Promise.all([
+  const [{ data, covers }, [atlas, fonts, analog, pixel, optionArrows, registrationFrame]] = await Promise.all([
     catalogue(model, path), menuInterface(model),
   ])
   const cards = new Map<string, HTMLCanvasElement>()
@@ -226,6 +228,11 @@ export async function preload(model: Model) {
     text: key => key === 'sys_copyright_oss_Text' ? licenseText
       : data.labels[language]?.[key] ?? data.labels.en?.[key] ?? key,
     sprite(ctx, name, x, y, width, height, shadow = true) {
+      if (name === 'registration_frame' && registrationFrame && (language === 'ja' || language === 'ru')) {
+        ctx.drawImage(registrationFrame, Math.round(x), Math.round(y),
+          width ?? registrationFrame.naturalWidth, height ?? registrationFrame.naturalHeight)
+        return
+      }
       if (width && height && name === 'game_card_cursor') {
         cursor ??= makeCard(model, name, cursorSize, cursorSize, false)
         return drawCardCursor(ctx, cursor, x, y, width, height)
