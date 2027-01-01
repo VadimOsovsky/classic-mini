@@ -10,7 +10,7 @@ import { deleteMs } from './slots.ts'
 import { carouselHit, expandGame } from './carousel.ts'
 import { CarouselScroll } from './carouselScroll.ts'
 import { blackOutMs, motionEnabled } from './motion.ts'
-import { Panel } from './panel.ts'
+import { activeDisplay, Panel } from './panel.ts'
 import { sound } from './audio.ts'
 import { menuLayout } from './layout.ts'
 import { idleDelay, Pictures, Wallpaper } from './wallpaper.ts'
@@ -54,7 +54,7 @@ export class Menu {
   private previewWallpaper = false
   private hints: HintArea[] = []
   private saveTimer?: number
-  private onMini = false
+  private onMini?: 'all' | 'exceptDendy'
   private originals: Map<string, Game>
 
   constructor(canvas: HTMLCanvasElement, art: Art, games: Game[], request: (command: MenuCommand) => void) {
@@ -77,18 +77,18 @@ export class Menu {
   }
 
   get code() { return this.nav.games[this.nav.index].code }
-  get display() { return this.region === 'dendy' ? 'av' : this.options.display }
+  get display() { return activeDisplay(this.options) }
   get region() { return this.options.region ?? regions[this.art.model][0] }
 
   get settings(): Settings {
-    // Dendy forces AV for playback without changing the saved Japanese display mode.
-    const { display, toggles } = this.options
-    return { display, language: this.art.language, toggles: [...toggles], sort: this.nav.sort }
+    const { display, dendyDisplay, toggles } = this.options
+    return { display, dendyDisplay, language: this.art.language, toggles: [...toggles], sort: this.nav.sort }
   }
 
   applySettings(settings: Settings) {
-    const { display, language, toggles, sort } = settings
+    const { display, dendyDisplay, language, toggles, sort } = settings
     this.options.display = display
+    if (dendyDisplay) this.options.dendyDisplay = dendyDisplay
     this.options.toggles = [...toggles]
     this.art.setLanguage(language)
     this.ctx.canvas.lang = this.art.language
@@ -97,8 +97,9 @@ export class Menu {
       this.nav.refreshTitles()
     }
     this.lastIdleFrame = undefined
-    if (!this.onMini) {
-      this.onMini = true
+    const onMini = this.art.model === 'famicom' && !dendyDisplay ? 'exceptDendy' : 'all'
+    if (this.onMini !== onMini) {
+      this.onMini = onMini
       this.save()
     }
   }
@@ -213,7 +214,8 @@ export class Menu {
   save = () => {
     window.clearTimeout(this.saveTimer)
     this.saveTimer = undefined
-    saveMenuState(this.art.model, this.nav, this.onMini ? undefined : this.settings)
+    const local = this.onMini === 'exceptDendy' ? { dendyDisplay: this.options.dendyDisplay } : undefined
+    saveMenuState(this.art.model, this.nav, this.onMini ? local : this.settings)
   }
 
   private resetNavigation(code?: string) {

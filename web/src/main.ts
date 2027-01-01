@@ -360,16 +360,23 @@ function saveSettings(model: Model) {
   }
 }
 
-function applySettings(model: Model) {
+function applySettings(model: Model, imported = false) {
   const snapshot = settings.value
   if (snapshot === 'missing') saveSettings(model)
-  else if (snapshot && snapshot !== 'error') menu?.applySettings(snapshot)
+  else if (snapshot && snapshot !== 'error' && menu) {
+    // Only the reply to settings-init tells us whether the Mini supports Dendy.
+    const local = imported && snapshot.dendyDisplay && menu.settings.dendyDisplay
+    if (local && local !== snapshot.dendyDisplay) {
+      menu.applySettings({ ...snapshot, dendyDisplay: local })
+      saveSettings(model)
+    } else menu.applySettings(snapshot)
+  }
 }
 
 function receiveSettings(model: Model, payload: string) {
-  const { failed, apply } = settings.receive(model, payload)
+  const { failed, apply, imported } = settings.receive(model, payload)
   if (failed) showError('settings')
-  if (apply) applySettings(model)
+  if (apply) applySettings(model, imported)
 }
 
 function clearRegionTimer() {

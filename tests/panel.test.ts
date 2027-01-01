@@ -158,23 +158,30 @@ test('Famicom keeps language and console region independent in Japanese, English
   assert.equal(new Panel(art, [], 2, 700, panel.options).index, 0)
 })
 
-test('Dendy shows only the centred AV preview and cannot overwrite either Japanese mode', () => {
+test('Dendy has both localized display choices and cannot overwrite either Japanese mode', () => {
   for (const display of ['rf', 'rgb'] as const) {
-    const { panel, draw, sprites, text } = scene(0)
+    const { panel, draw, sprites, text } = scene(0, [], undefined, {}, 'famicom', 'ru')
     panel.options.display = display
     panel.options.region = 'dendy'
+    assert.equal(new Panel(panel.art, [], 0, 0, panel.options).index, 0)
     draw(300)
-    assert.deepEqual(sprites.filter(([name]) => name === 'tv_frame'), [['tv_frame', 481, 270, 318, 192]])
-    assert.ok(text.some(([, value, x]) => value === 'AV' && x === 640))
-    assert.ok(sprites.some(([name]) => name === 'radiobtn_on'))
-    assert.ok(!sprites.some(([name]) => name === 'cursor_option' || name === 'radiobtn_off'))
-    for (const x of [448, 640, 832]) assert.equal(panel.tap(x, 360), undefined)
-    for (const key of ['←', '→', 'A']) assert.equal(panel.input(key), undefined)
-    assert.equal(panel.options.display, display)
-    assert.equal(panel.tap(1160, 74), 'B')
-    panel.options.region = 'jp'
-    draw(350)
     assert.equal(sprites.filter(([name]) => name === 'tv_frame').length, 2)
+    assert.ok(text.some(([, value, x]) => value === 'Аналоговый' && x === 448))
+    assert.ok(text.some(([, value, x]) => value === 'Пиксельный' && x === 832))
+    assert.equal(sprites.find(([name]) => name === 'radiobtn_on')?.[1], 430)
+    assert.equal(panel.tap(640, 360), undefined)
+    assert.equal(panel.tap(832, 360), 'A')
+    assert.equal(panel.input('A', true, 310), 'click')
+    assert.equal(panel.options.dendyDisplay, 'rgb')
+    assert.equal(new Panel(panel.art, [], 0, 0, panel.options).index, 1)
+    assert.equal(panel.input('←', true, 520), 'cursor')
+    draw(530)
+    assert.equal(sprites.find(([name]) => name === 'radiobtn_on')?.[1], 814)
+    assert.equal(panel.input('A', true, 540), 'click')
+    assert.equal(panel.options.dendyDisplay, 'av')
+    assert.equal(panel.options.display, display)
+    panel.options.region = 'jp'
+    draw(800)
     assert.equal(sprites.find(([name]) => name === 'radiobtn_on')?.[1], display === 'rf' ? 430 : 814)
   }
 })

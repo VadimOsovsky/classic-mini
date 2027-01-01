@@ -10,10 +10,16 @@ const settings = [
   ['Burn-inPrevention', 'Screen Burn-In Reduction'],
 ]
 const video = [
-  { mode: { nes: 'av', famicom: 'rf' }, preview: 'analog', x: 448 },
-  { mode: { nes: 'rgb', famicom: 'rgb' }, preview: 'pixel', x: 832 },
+  { mode: { nes: 'av', famicom: 'rf', dendy: 'av' }, preview: 'analog', x: 448 },
+  { mode: { nes: 'rgb', famicom: 'rgb', dendy: 'rgb' }, preview: 'pixel', x: 832 },
 ] as const
 export type DisplayMode = typeof video[number]['mode'][Art['model']]
+export type DendyDisplay = typeof video[number]['mode']['dendy']
+
+export function activeDisplay({ region, display, dendyDisplay }: Panel['options']) {
+  return region === 'dendy' ? dendyDisplay ?? 'av' : display
+}
+
 type Context = CanvasRenderingContext2D
 type Effect = 'cursor' | 'click' | 'cancel' | 'ng' | 'close' | 'region' | undefined
 const center = { align: 'center', valign: 'middle' } as const
@@ -33,7 +39,7 @@ export class Panel {
   private readonly fallbackTitle: string
   private readonly languages?: readonly Language[]
   readonly start: number
-  readonly options: { display: DisplayMode, toggles: boolean[], region?: Region }
+  readonly options: { display: DisplayMode, dendyDisplay?: DendyDisplay, toggles: boolean[], region?: Region }
   private hints: HintArea[] = []
   private notices?: Notices
   private leaving?: number
@@ -50,7 +56,7 @@ export class Panel {
     const { icon, english } = topButtons[top]
     this.icon = icon
     this.fallbackTitle = english
-    if (icon === 'btn_display') this.index = Math.max(0, video.findIndex(item => item.mode[art.model] === options.display))
+    if (icon === 'btn_display') this.index = this.displayIndex
     if (icon === 'btn_language') this.languages = languageChoices(art.model)
     if (icon === 'btn_copyright') this.notices = new Notices(art, games)
   }
@@ -59,8 +65,10 @@ export class Panel {
     return local(this.art, titles[this.icon][0], this.fallbackTitle)
   }
 
-  private get avOnly() {
-    return this.icon === 'btn_display' && this.options.region === 'dendy'
+  private get displayIndex() {
+    const model = this.options.region === 'dendy' ? 'dendy' : this.art.model
+    const selected = activeDisplay(this.options)
+    return Math.max(0, video.findIndex(item => item.mode[model] === selected))
   }
 
   closed(ms: number) {
@@ -77,7 +85,6 @@ export class Panel {
         elapsed < this.confirmedAt + duration ||
         (this.dialog && ms < (this.dialog.leaving ?? this.dialog.start) + duration)) return
     if (this.icon === 'btn_option' && this.index === settings.length) return 'reset'
-    if (this.avOnly) return 'av'
     return this.art.animation(this.icon === 'btn_display' ? 'cursor_v' : 'cursor_h', elapsed)
   }
 
@@ -101,7 +108,6 @@ export class Panel {
   }
 
   private move(button: string) {
-    if (this.avOnly) return
     const horizontal = this.icon === 'btn_display'
     const step = button === (horizontal ? '←' : '↑') ? -1 : button === (horizontal ? '→' : '↓') ? 1 : 0
     if (!step || (!horizontal && !this.languages && this.icon !== 'btn_option')) return
@@ -136,7 +142,6 @@ export class Panel {
       this.holding = undefined
       return 'close'
     }
-    if (this.avOnly) return
     if (this.notices) return this.notices.input(button)
     if (this.languages && ['←', '→', 'A'].includes(button)) {
       this.repeat = undefined
@@ -147,7 +152,9 @@ export class Panel {
       return 'click'
     }
     if (this.icon === 'btn_display' && button === 'A') {
-      this.options.display = video[this.index].mode[this.art.model]
+      const { mode } = video[this.index]
+      if (this.options.region === 'dendy') this.options.dendyDisplay = mode.dendy
+      else this.options.display = mode[this.art.model]
       if (motionEnabled()) this.confirmedAt = now - this.start
       return 'click'
     }
@@ -177,7 +184,6 @@ export class Panel {
 
   tap(x: number, y: number, extra = 0) {
     if (this.leaving !== undefined) return
-    if (this.avOnly) return y < 110 ? 'B' : undefined
     if (this.dialog && this.dialog.leaving === undefined) {
       y -= extra / 2
       if (y >= 456 && y <= 528 && Math.abs(x - 640) <= 276) {
@@ -228,9 +234,7 @@ export class Panel {
     art.sprite(ctx, 'dialog_line', 73, 102, 1134, 12)
     art.sprite(ctx, icon, 92, 39, 72, 72)
     art.fonts.draw(ctx, 'l', this.label, titles[icon][1], 72, { valign: 'middle', maxWidth: 450 })
-    if (this.avOnly) {
-      this.hints = help(ctx, art, [['B', 'Return', 'Back']], 'sys_option_hud_', 74, 'dark')
-    } else if (display || icon === 'btn_option' || this.languages) {
+    if (display || icon === 'btn_option' || this.languages) {
       const direction = this.languages ? 'direction' : display ? 'direction_lateral' : 'direction_Lengthwise'
       const prefix = this.languages ? 'sys_language_hud_' : 'sys_option_hud_'
       this.hints = help(ctx, art, [[direction, 'Select', 'Select'], ['B', 'Return', 'Back'],
@@ -270,10 +274,9 @@ export class Panel {
   private display(ctx: Context, elapsed: number) {
     const { art, index } = this
     const { sprite, fonts } = art
-    for (const [i, { mode, preview, x: position }] of video.entries()) {
-      if (this.avOnly && preview === 'pixel') continue
-      const x = this.avOnly ? 640 : position
-      if (!this.avOnly && index === i) {
+    const selected = this.displayIndex
+    for (const [i, { preview, x }] of video.entries()) {
+      if (index === i) {
         sprite(ctx, 'cursor_option', x - 180, 216, 360, 360)
         sprite(ctx, art.animation('cursor_v', elapsed), x - 24, 180, 48, 24)
       }
@@ -286,9 +289,9 @@ export class Panel {
       ctx.drawImage(frame, 0, (frame.naturalHeight - 224) / 2, frame.naturalWidth, 224,
         x - 120, 276, 240, 180)
       ctx.restore()
-      const label = this.avOnly ? 'AV' : displayNames[art.language][preview]
+      const label = displayNames[art.language][preview]
       fonts.draw(ctx, 'm', label, x, 493, { ...center, maxWidth: 330 })
-      this.radio(ctx, elapsed, this.avOnly || this.options.display === mode[art.model], x, 540)
+      this.radio(ctx, elapsed, selected === i, x, 540)
     }
   }
 

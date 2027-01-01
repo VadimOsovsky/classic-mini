@@ -465,7 +465,7 @@ test('NES region follows MiSTer acknowledgements and reloads slots for the same 
   assert.equal(ws.sent.at(-1), 'region nes eu')
 })
 
-test('Famicom waits for the region acknowledgement, forces AV and restores Japan’s saved RF', async t => {
+test('Famicom waits for the region acknowledgement, defaults to AV and restores Japan’s saved RF', async t => {
   storage.clear()
   storage.set('classic-mini.famicom', JSON.stringify({ code: 'CLV-P-HABVJ', display: 'rf' }))
   const { canvas, label, window } = await open('famicom-regions')
@@ -589,7 +589,7 @@ test('Famicom preview region survives reload independently of the NES preview an
   const reload = await open('?preview=famicom&test=region-reload')
   tap(reload.canvas, 448, 60)
   reload.tick(performance.now() + 300)
-  assert.equal(reload.canvas.sprites.filter(name => name === 'tv_frame').length, 1)
+  assert.equal(reload.canvas.sprites.filter(name => name === 'tv_frame').length, 2)
   reload.window.dispatchEvent(new Event('pagehide'))
   const live = await open('region-live')
   t.after(() => live.window.dispatchEvent(new Event('pagehide')))
@@ -1337,6 +1337,90 @@ test('display choices are confirmed per model and only appended to launch and re
   ws.receive('point -')
   press(ws, 315)
   assert.equal(ws.sent[4], 'resume famicom CLV-P-HABVJ 0 abcdef0123456789 rf')
+})
+
+test('a new display choice reaches the floating point without a launch or a save', async t => {
+  for (const [model, code, analog, dendy] of [
+    ['nes', 'CLV-P-NABVE', 'av'], ['famicom', 'CLV-P-HABVJ', 'rf'], ['famicom', 'CLV-P-HABVJ', 'av', 'dendy'],
+  ]) {
+    storage.clear()
+    if (dendy) storage.set('classic-mini.famicom', JSON.stringify({ display: 'rf', dendyDisplay: 'rgb' }))
+    const { window } = await open('floating-display-' + (dendy || model))
+    const ws = sockets.at(-1)!
+    try {
+      ws.receive(model)
+      if (dendy) ws.receive('region dendy')
+      ws.receive('playing ' + code)
+      await Promise.resolve()
+      for (const [arrow, target] of [[704, analog], [705, 'rgb']] as const) {
+        ws.receive('point ' + code + ' 108 -')
+        ws.receive('menu')
+        for (const key of [706, PAD_A, arrow, PAD_A, PAD_B, PAD_B, 707, 315]) press(ws, key)
+        assert.equal(ws.sent.at(-1), `resume ${model} ${code} ${target}`)
+        ws.receive('playing ' + code)
+      }
+      assert.equal(ws.sent.length, 2)
+      if (dendy) assert.equal(saved().display, 'rf')
+    } finally {
+      window.dispatchEvent(new Event('pagehide'))
+    }
+  }
+})
+
+test('Dendy display taps update only Dendy and resume saved slots in the selected mode', async t => {
+  storage.clear()
+  const { window, canvas } = await open('dendy-slot-display')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  const settings = { display: 'rf', language: 'ru', toggles: [true, false, false], sort: 1 }
+  ws.receive('famicom')
+  ws.receive('region dendy')
+  ws.receive('settings ' + JSON.stringify({ ...settings, dendyDisplay: 'av' }))
+  ws.receive('menu CLV-P-HABVJ')
+  await Promise.resolve()
+  ws.receive(slots(firstPoint, null, null, null))
+  for (const [x, dendyDisplay] of [[832, 'rgb'], [448, 'av']] as const) {
+    tap(canvas, 448, 60)
+    tap(canvas, x, 360)
+    assert.equal(ws.sent.at(-1), 'settings famicom ' + JSON.stringify({ dendyDisplay }))
+    ws.receive('settings ok ' + JSON.stringify({ ...settings, dendyDisplay }))
+    for (const key of [PAD_B, PAD_B, 707, PAD_A]) press(ws, key)
+    assert.equal(ws.sent.at(-1), 'resume famicom CLV-P-HABVJ 0 0123456789abcdef ' + dendyDisplay)
+    ws.receive('error resume')
+    press(ws, PAD_B)
+  }
+  assert.equal(ws.sent.length, 4)
+})
+
+test('Dendy imports Pixel only after the service advertises it, then launches with the confirmed choice', async () => {
+  for (const legacy of [true, false]) {
+    storage.clear()
+    const options = { display: 'rf', language: 'ja', toggles: [true, false, false], sort: 1 }
+    storage.set('classic-mini.famicom', JSON.stringify({ ...options, dendyDisplay: 'rgb', code: 'CLV-P-HABVJ' }))
+    const { window } = await open('dendy-import-' + legacy)
+    const ws = sockets.at(-1)!
+    try {
+      ws.receive('famicom')
+      ws.receive('region dendy')
+      ws.receive('settings -')
+      ws.receive('menu')
+      await Promise.resolve()
+      assert.deepEqual(ws.sent, ['settings-init famicom ' + JSON.stringify(options)])
+      ws.receive('settings ok ' + JSON.stringify(legacy ? options : { ...options, dendyDisplay: 'av' }))
+      if (legacy) {
+        assert.equal(saved().dendyDisplay, 'rgb')
+        assert.equal(ws.sent.length, 1)
+      } else {
+        assert.equal(ws.sent[1], 'settings famicom {"dendyDisplay":"rgb"}')
+        ws.receive('settings ok ' + JSON.stringify({ ...options, dendyDisplay: 'rgb' }))
+        assert.equal(saved().dendyDisplay, undefined)
+      }
+      press(ws, 315)
+      assert.equal(ws.sent.at(-1), 'launch famicom CLV-P-HABVJ rgb')
+    } finally {
+      window.dispatchEvent(new Event('pagehide'))
+    }
+  }
 })
 
 test('floating cards and the reset gauge redraw on every refresh, static sprites only once', async t => {

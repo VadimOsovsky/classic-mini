@@ -11,6 +11,7 @@ test('a malformed or model-incompatible snapshot leaves the previous preferences
     const invalid = [
       { language: model === 'nes' ? 'ja' : 'fr' },
       { display: model === 'nes' ? 'rf' : 'av' },
+      { dendyDisplay: model === 'nes' ? 'av' : 'rf' }, { dendyDisplay: null },
       { toggles: [true, false] }, { toggles: [true, false, 0] },
       { sort: -1 }, { sort: 1.5 }, { sort: 6 },
     ]
@@ -18,6 +19,24 @@ test('a malformed or model-incompatible snapshot leaves the previous preferences
       assert.equal(settings.receive(model, payload).apply, false)
       assert.deepEqual(settings.value, original)
     }
+  }
+})
+
+test('Dendy settings are sent independently and only to a Mini that supports them', () => {
+  for (const legacy of [true, false]) {
+    const settings = new MiniSettings()
+    const saved: Settings = legacy ? original : { ...original, dendyDisplay: 'av' }
+    settings.receive('famicom', JSON.stringify(saved))
+    const sent: string[] = []
+    const send = (message: string) => { sent.push(message); return true }
+    const changed: Settings = { ...original, dendyDisplay: 'rgb' }
+    settings.save('famicom', changed, send)
+    settings.save('famicom', { ...changed, display: 'rf' }, send)
+    settings.save('famicom', { ...changed, display: 'rf', dendyDisplay: 'av' }, send)
+    const japan = 'settings famicom {"display":"rf"}'
+    assert.deepEqual(sent, legacy ? [japan] : [
+      'settings famicom {"dendyDisplay":"rgb"}', japan, 'settings famicom {"dendyDisplay":"av"}',
+    ])
   }
 })
 

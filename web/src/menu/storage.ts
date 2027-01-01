@@ -1,6 +1,6 @@
 import { menuLanguage } from './language.ts'
 import type { Navigation, Selection } from './navigation.ts'
-import { validToggles, type Settings } from './settings.ts'
+import { validDendyDisplay, validToggles, type Settings } from './settings.ts'
 import type { Game, Model } from './types.ts'
 
 type History = Record<string, { playCount: number, recent: number }>
@@ -48,13 +48,14 @@ export function loadMenuState(model: Model, games: readonly Game[]) {
     language: menuLanguage(model, saved.language),
     options: {
       display: localDisplay(model, saved.display),
+      ...(validDendyDisplay(model, saved.dendyDisplay) ? { dendyDisplay: saved.dendyDisplay } : {}),
       toggles: validToggles(saved.toggles) ? saved.toggles : [true, false, false],
     },
   }
 }
 
-// Once the Mini owns the settings, only game and slot selections and history stay local.
-export function saveMenuState(model: Model, nav: Navigation, settings?: Settings) {
+// Keep preferences locally only for settings the connected Mini cannot store.
+export function saveMenuState(model: Model, nav: Navigation, settings?: Partial<Settings>) {
   const { games, index, offset } = nav
   const history: History = {}
   for (const { code, playCount, recent } of games) {
