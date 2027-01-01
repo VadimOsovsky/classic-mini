@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Chase, Pictures, Wallpaper } from '../web/src/menu/wallpaper.ts'
+import { drawHome } from '../web/src/menu/home.ts'
+import { Navigation } from '../web/src/menu/navigation.ts'
+import type { Art, Game } from '../web/src/menu/types.ts'
 import { menuLayout } from '../web/src/menu/layout.ts'
 import { createCanvas } from '@napi-rs/canvas'
 
@@ -25,6 +28,62 @@ test('Luigi enters first, hits the block and changes the background before Mario
   frames(400)
   assert.equal(chase.color, '#af4a46')
   assert.equal(chase.previous, '#527e20')
+})
+
+test('the first run follows display time even when refresh timestamps straddle ticks', () => {
+  const start = 60_000.3
+  const layout = menuLayout(2360, 1640)
+  const art = { characters: {} as HTMLImageElement, palette: [], groups: {}, mask: [] }
+  for (const hz of [30, 60, 120]) {
+    const scene = new Wallpaper(start)
+    const xs: number[] = []
+    const ctx = new Proxy({ translate: (x: number) => xs.push(x) }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => {}),
+    }) as unknown as CanvasRenderingContext2D
+    for (let i = 0; i < 2 * hz; i++) {
+      const ms = start + 1500 + i * 1000 / hz + (i % 2 ? 0.5 : -0.5)
+      scene.draw(ctx, art, layout, ms)
+      assert.equal(xs.length, i + 1)
+      assert.equal(xs[i], 1252 - i * 240 / hz, `${hz} Hz, frame ${i}`)
+    }
+  }
+})
+
+test('intro repaints match full frames at fractional scale and after resize', () => {
+  const tiles = createCanvas(128, 64)
+  const ink = tiles.getContext('2d')
+  ink.fillStyle = '#fff'
+  ink.fillRect(0, 0, 128, 64)
+  const art = {
+    model: 'nes',
+    wallpaper: { characters: tiles, palette: ['', '#fff'], mask: [],
+      groups: { default: [{ rows: ['!'], direction: '9' }] } },
+    sprite(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, w: number, h: number) {
+      ctx.fillStyle = name === 'menubar_L' ? '#eee' : '#c00'
+      ctx.fillRect(x, y, w, h)
+    },
+  } as unknown as Art
+  const scene = new Wallpaper(0)
+  const nav = new Navigation('nes', [{ code: 'a', title: 'a' } as Game])
+  for (const [width, height, times] of [
+    [1031, 773, [800, 1400, 1425, 1510]],
+    [987, 663, [1620, 1876, 3241, 3799, 3800]],
+  ] as const) {
+    nav.layout = menuLayout(width, height)
+    function surface() {
+      const ctx = createCanvas(width, height).getContext('2d')
+      ctx.scale(width / 1280, height / nav.layout.height)
+      ctx.imageSmoothingEnabled = false
+      return ctx as unknown as CanvasRenderingContext2D
+    }
+    const ctx = surface(), reference = surface()
+    const pixels = (c: CanvasRenderingContext2D) => Buffer.from(c.getImageData(0, 0, width, height).data.buffer)
+    for (const ms of times) {
+      drawHome(ctx, art, nav, ms, { wallpaper: scene })
+      drawHome(reference, art, nav, ms, { wallpaper: new Wallpaper(0) })
+      assert.ok(pixels(ctx).equals(pixels(reference)), 'frame at ' + ms)
+    }
+  }
 })
 
 test('all games and variants appear once per pass even without play history', () => {

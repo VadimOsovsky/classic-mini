@@ -12,6 +12,7 @@ const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) /
 // The canvas resolution is independent of the page geometry.
 export class ManualGestures {
   view = fit
+  pull = 0
   width = 0
   height = 0
   private stageWidth = 0
@@ -75,6 +76,7 @@ export class ManualGestures {
   }
 
   cancel() {
+    this.pull = 0
     this.contacts.clear()
     this.tap = this.drag = this.pinch = undefined
     this.velocity = center
@@ -82,6 +84,7 @@ export class ManualGestures {
   }
 
   private beginPinch() {
+    this.pull = 0
     const [a, b] = this.contacts.values()
     this.drag = this.tap = undefined
     this.velocity = center
@@ -124,11 +127,8 @@ export class ManualGestures {
     if (distance(p, start) > 8) this.drag.moved = true
     // Incremental deltas let the page follow a reversal immediately at a stop.
     this.pan(dx, dy)
-    if (this.atEdge(view, x)) {
-      // Give a page turn some resistance, then spring back on release.
-      const pull = Math.max(0, Math.abs(x) - Math.abs(y))
-      this.view.x = view.x + Math.sign(x) * 88 * Math.tanh(pull / 180)
-    }
+    // Keep the page turn separate from the bounded zoom/pan transform.
+    this.pull = this.atEdge(view, x) ? Math.sign(x) * Math.max(0, Math.abs(x) - Math.abs(y)) : 0
   }
 
   private atEdge(view: View, dx: number) {
@@ -144,8 +144,8 @@ export class ManualGestures {
     if (this.active) return
     const drag = this.drag
     this.drag = undefined
-    const released = this.view
-    this.view = this.bounded(released)
+    const pulled = this.pull
+    this.pull = 0
     const tap = this.tap
     this.tap = undefined
     if (drag) {
@@ -164,7 +164,7 @@ export class ManualGestures {
       }
     }
     if (this.view.scale < 1.04) this.view = fit
-    else if (released.x === this.view.x && Math.hypot(this.velocity.x, this.velocity.y) > 0.15) {
+    else if (!pulled && Math.hypot(this.velocity.x, this.velocity.y) > 0.15) {
       return { velocity: this.velocity }
     }
   }

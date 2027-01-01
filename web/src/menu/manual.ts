@@ -1,8 +1,9 @@
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { assetRoot } from '../connection.ts'
 import type { Menu } from './app.ts'
 import { ManualGestures } from './manualGestures.ts'
-import { manualFile, palBooklet, regionalManual, selectManualLanguage } from './manualLanguage.ts'
+import { manualFile, palBooklet, regionalManual } from './manualLanguage.ts'
+import { ManualPages } from './manualPages.ts'
 import palManuals from './palManuals.json' with { type: 'json' }
 import { motionEnabled, slide } from './motion.ts'
 
@@ -39,8 +40,8 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   status.textContent = motionEnabled() ? '' : '…'
   let loading: PDFDocumentLoadingTask | undefined
   let pdf: PDFDocumentProxy | undefined
-  let layers: ReturnType<PDFDocumentProxy['getOptionalContentConfig']> | undefined
-  let rendering: RenderTask | undefined
+  let pages: ManualPages | undefined
+  let prefetch = 0
   let number = 0
   let visiblePage = 0
   let version = 0
@@ -62,6 +63,67 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     : pal ? new URL(pal.url).pathname.split('/').pop() : palBooklet(info, info.region, info.language)
   let usePal = !!booklet
 
+  // Page movement uses CSS translate, independent of the zoom/pan transform.
+  let neighbour: HTMLCanvasElement | undefined
+  let releaseNeighbour = false
+  let outgoing: Animation | undefined
+  let incoming: Animation | undefined
+  let pulled = 0
+  let swipeWidth = 0
+
+  function clearTurn() {
+    if (incoming) incoming.onfinish = null
+    incoming?.cancel()
+    outgoing?.cancel()
+    incoming = outgoing = undefined
+    if (neighbour) {
+      neighbour.remove()
+      neighbour.style.translate = ''
+      if (releaseNeighbour) neighbour.width = 0
+      releaseNeighbour = false
+      neighbour = undefined
+    }
+    if (sheet) sheet.style.translate = ''
+    pulled = 0
+  }
+
+  function dragPage() {
+    const dx = gestures.pull
+    if (!sheet || !swipeWidth || (!dx && !pulled)) return
+    const direction = -Math.sign(dx)
+    // Keep resistance constant if the render finishes halfway through a drag.
+    const continuing = Math.sign(dx) === Math.sign(pulled)
+    const page = direction && (!continuing || neighbour) && !gestures.zoomed && number === visiblePage
+      ? pages?.peek(number + direction) : undefined
+    if (neighbour && neighbour !== page?.canvas) clearTurn()
+    // Resist an unavailable page or the edge of a zoomed sheet.
+    const width = swipeWidth
+    pulled = page ? Math.sign(dx) * Math.min(Math.abs(dx), width) : 88 * Math.tanh(dx / 180)
+    sheet.style.translate = pulled + 'px'
+    if (!page) return
+    if (!neighbour) {
+      neighbour = page.canvas
+      const height = Math.min(width / page.ratio, stage.clientHeight)
+      neighbour.style.width = height * page.ratio + 'px'
+      neighbour.style.height = height + 'px'
+      neighbour.style.transform = ''
+      stage.append(neighbour)
+    }
+    neighbour.style.translate = direction * width + pulled + 'px'
+  }
+
+  function movePair(from: number, gap: number) {
+    if (!sheet) return
+    const timing = { duration: 220, easing: 'cubic-bezier(.2, .75, .3, 1)' }
+    const frames = (offset: number) => [from, 0].map(x => ({ translate: (x + offset) + 'px' }))
+    sheet.style.translate = ''
+    incoming = sheet.animate(frames(0), timing)
+    if (neighbour) {
+      outgoing = neighbour.animate(frames(gap), { ...timing, fill: 'forwards' })
+    }
+    incoming.onfinish = clearTurn
+  }
+
   function paint() {
     if (!sheet) return
     const { x, y, scale } = gestures.view
@@ -73,6 +135,7 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   }
 
   function stopMotion(interrupt = false) {
+    clearTurn()
     cancelAnimationFrame(coast)
     clearTimeout(sharpen)
     // A touch can interrupt a zoom or page entry at any point.
@@ -96,7 +159,7 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     clearTimeout(sharpen)
     if (!gestures.zoomed) return
     sharpen = window.setTimeout(() => {
-      if (!sheet || !gestures.zoomed || rendering || number !== visiblePage || closing || closed) return
+      if (!sheet || !gestures.zoomed || number !== visiblePage || closing || closed) return
       const longest = Math.max(gestures.width, gestures.height)
       const pixels = longest * gestures.view.scale * window.devicePixelRatio
       const limit = Math.min(4096, Math.sqrt(9_000_000 * Math.max(ratio, 1 / ratio)))
@@ -123,11 +186,17 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
 
   function failed(reason: unknown) {
     if (closed || closing) return
+    cancelGesture()
+    clearTimeout(prefetch)
+    pages?.retain()
+    pages = undefined
+    if (sheet) sheet.width = 0
+    sheet = undefined
     if (usePal && base) {
       usePal = false
       version++
       void loading?.destroy()
-      pdf = layers = rendering = undefined
+      pdf = undefined
       visiblePage = number = 0
       prev.disabled = next.disabled = zoom.disabled = true
       counter.textContent = ''
@@ -141,58 +210,69 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     zoom.disabled = true
   }
 
-  async function show(pageNumber: number, resolution?: number) {
-    if (closed || closing || !pdf || pageNumber < 1 || pageNumber > pdf.numPages) return
+  async function show(pageNumber: number, resolution?: number, swipe = false) {
+    if (closed || closing || !pdf || !pages || pageNumber < 1 || pageNumber > pdf.numPages) return
     const current = ++version
-    rendering?.cancel()
-    if (!resolution && gestures.active) cancelGesture()
-    number = pageNumber
-    prev.disabled = number === 1
-    next.disabled = number === pdf.numPages
-    counter.textContent = number + ' / ' + pdf.numPages
+    if (!resolution) {
+      clearTimeout(prefetch)
+      clearTimeout(sharpen)
+      if (gestures.active) cancelGesture()
+      pages.retain(pageNumber, visiblePage)
+      number = pageNumber
+      prev.disabled = number === 1
+      next.disabled = number === pdf.numPages
+      counter.textContent = number + ' / ' + pdf.numPages
+    }
     try {
-      const page = await pdf.getPage(number)
-      if (current !== version) return
-      // Keep just the visible sheet and the one being drawn in memory.
-      const canvas = document.createElement('canvas')
-      const size = page.getViewport({ scale: 1 })
-      const viewport = page.getViewport({ scale: (resolution ?? 2048) / Math.max(size.width, size.height) })
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
-      layers ??= pdf.getOptionalContentConfig().then(config => {
-        selectManualLanguage(config, info.language)
-        return config
-      })
-      rendering = page.render({ canvas, viewport, optionalContentConfigPromise: layers })
-      try {
-        await rendering.promise
-      } finally {
-        page.cleanup()
+      const page = await (resolution ? pages.detailPage(number, resolution) : pages.get(number))
+      if (!page) return
+      const { canvas } = page
+      if (current !== version || (resolution && !gestures.zoomed)) {
+        if (resolution) canvas.width = 0
+        return
       }
-      if (current !== version) return
-      rendering = undefined
       const previous = sheet
-      if (resolution && !gestures.zoomed) return
+      const detail = previous && previous !== pages.peek(visiblePage)?.canvas
+      const change = visiblePage ? number - visiblePage : 0
+      const direction = Math.sign(change)
+      const offset = pulled
       if (!resolution) cancelGesture()
       sheet = canvas
       stage.replaceChildren(status, canvas)
-      // Release the previous bitmap immediately on memory-limited tablets.
-      if (previous) previous.width = 0
-      if (resolution) return layout('detail')
-      ratio = size.width / size.height
+      if (resolution) {
+        if (previous && detail) previous.width = 0
+        return layout('detail')
+      }
+      ratio = page.ratio
       status.hidden = true
       zoom.disabled = false
       layout('page')
-      const direction = visiblePage ? Math.sign(number - visiblePage) : 0
       visiblePage = number
-      const transform = canvas.style.transform
-      sheetMotion = slide(canvas, t => {
-        const offset = 36 * (1 - t)
-        return { transform: (direction ? `translateX(${direction * offset}px) ` : `translateY(${offset}px) `) + transform }
-      })
+      pages.retain(number)
+      if (swipe && previous && Math.abs(change) === 1 && motionEnabled()) {
+        // Keep the old page at the finger's last position until both sheets
+        // can move together. A zoomed previous page starts at its left edge.
+        const width = stage.clientWidth
+        const gap = direction > 0 ? width : -Math.max(width, gestures.width * gestures.view.scale)
+        neighbour = previous
+        releaseNeighbour = !!detail
+        stage.append(previous)
+        movePair(gap + offset, -gap)
+      } else {
+        if (previous && detail) previous.width = 0
+        const transform = canvas.style.transform
+        sheetMotion = slide(canvas, t => {
+          const offset = 36 * (1 - t)
+          return { transform: (direction ? `translateX(${direction * offset}px) ` : `translateY(${offset}px) `) + transform }
+        })
+      }
+      // Give the visible page and its entry animation priority over PDF work.
+      prefetch = window.setTimeout(() => {
+        pages?.prefetch(number + 1)
+        pages?.prefetch(number - 1)
+      }, motionEnabled() ? 240 : 0)
     } catch (reason) {
       if (current !== version) return
-      rendering = undefined
       if (!resolution) failed(reason)
       else console.warn('Manual detail', info.code, reason)
     }
@@ -203,7 +283,8 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     closing = true
     cancelGesture()
     version++
-    rendering?.cancel()
+    clearTimeout(prefetch)
+    pages?.retain(visiblePage)
     revealMenu()
     if (!panel) return back()
     // Keep the dialog modal and the last page intact until it clears the
@@ -262,12 +343,15 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
   stage.addEventListener('pointerdown', event => {
     if (closing || !sheet || zoom.disabled || event.button !== 0) return
     if (!gestures.active) {
+      pages?.cancelDetail()
       stopMotion(true)
+      swipeWidth = motionEnabled() ? stage.clientWidth : 0
       const rect = stage.getBoundingClientRect()
       originX = rect.left + rect.width / 2
       originY = rect.top + rect.height / 2
     }
     stage.setPointerCapture(event.pointerId)
+    if (gestures.active) clearTurn()
     gestures.down(event.pointerId, contact(event))
     paint()
   }, { signal })
@@ -275,14 +359,19 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
     if (!gestures.active) return
     gestures.move(event.pointerId, contact(event))
     paint()
+    dragPage()
   }, { signal })
   stage.addEventListener('pointerup', event => {
     if (!sheet || !gestures.has(event.pointerId)) return
     const result = gestures.up(event.pointerId, contact(event))
     if (gestures.active) return paint()
+    if (result?.turn && pdf && number + result.turn >= 1 && number + result.turn <= pdf.numPages) {
+      void show(number + result.turn, undefined, true)
+      return
+    }
+    if (pulled) movePair(pulled, -Math.sign(pulled) * swipeWidth)
     settle(sheet.style.transform)
-    if (result?.turn) void show(number + result.turn)
-    else if (result?.velocity && motionEnabled()) glide(result.velocity.x, result.velocity.y)
+    if (result?.velocity && motionEnabled()) glide(result.velocity.x, result.velocity.y)
   }, { signal })
   stage.addEventListener('pointercancel', cancelGesture, { signal })
   stage.addEventListener('lostpointercapture', event => {
@@ -321,7 +410,9 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
       if (closed || closing) return
       loading = loadManual(file, assetRoot)
       pdf = await loading.promise
-      if (!closed && !closing) await show(1)
+      if (closed || closing) return
+      pages = new ManualPages(pdf, info.language)
+      await show(1)
     } catch (reason) { failed(reason) }
   }
   const file = booklet ?? base
@@ -342,7 +433,8 @@ export function openManual(info: ReturnType<Menu['manual']>, revealMenu: () => v
         panel.cancel()
       }
       version++
-      rendering?.cancel()
+      clearTimeout(prefetch)
+      pages?.retain()
       void loading?.destroy()
       exit.onclick = prev.onclick = next.onclick = zoom.onclick = null
       dialog.oncancel = null

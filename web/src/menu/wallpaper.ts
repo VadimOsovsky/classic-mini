@@ -28,6 +28,8 @@ const block = [0, 0, 0, 1, 2, 1]
 class Runner {
   x = 0
   y = 0
+  previousX: number
+  previousY = 0
   wait: number
   direction: number
   steps: number
@@ -40,7 +42,7 @@ class Runner {
   private readonly side: number
   constructor(side: number, wait: number) {
     this.side = side
-    this.x = side * 640
+    this.previousX = this.x = side * 640
     this.direction = -side
     this.steps = -side * 4
     this.wait = wait
@@ -64,7 +66,8 @@ class Runner {
     this.x += speed
     if (Math.abs(this.x) <= 640) return
     if (this.laps && --this.laps) {
-      this.x = -640
+      // Wrap without interpolating across the whole screen.
+      this.previousX = this.x = -640
       return
     }
     this.x = this.side * 640
@@ -101,6 +104,8 @@ export class Chase {
   }
 
   private move(r: Runner, other: Runner) {
+    r.previousX = r.x
+    r.previousY = r.y
     const mario = r === this.mario
     if (r.wait && --r.wait) return
     if (!r.laps && !r.jumps) {
@@ -209,6 +214,7 @@ function drift(picture: Picture, palette: string[]) {
 
 export const idleDelay = 60_000
 const halfSlide = 400
+const firstPicture = 204
 
 export class Wallpaper {
   private start: number
@@ -217,6 +223,7 @@ export class Wallpaper {
   private frame = 0
   private chase = new Chase()
   private picture?: ReturnType<typeof drift>
+  private introLayout?: ReturnType<typeof menuLayout>
 
   constructor(ms: number, pictures = new Pictures()) {
     this.start = ms
@@ -230,13 +237,28 @@ export class Wallpaper {
 
   finished(ms: number) { return ms >= this.exit + 2 * halfSlide }
 
+  // Between the slide and the first picture only the block and Luigi move.
+  // Leave the static menu intact. A resize replaces the layout and clears the canvas.
+  clearIntro(ctx: Context, layout: ReturnType<typeof menuLayout>, ms: number) {
+    if (this.introLayout !== layout || ms >= this.exit ||
+        ms - this.start >= halfSlide + firstPicture * 1000 / 60) return false
+    ctx.fillRect(606, layout.footerY - 258, 68, 68)
+    // Clear across the fractional top edge of the footer before repainting it.
+    ctx.fillRect(0, layout.footerY - 66, 1280, 68)
+    return true
+  }
+
   draw(ctx: Context, art: WallpaperArt, layout: ReturnType<typeof menuLayout>, ms: number) {
     const elapsed = ms - this.start
     const phase = Math.min(elapsed, 2 * halfSlide - (ms - this.exit)) / halfSlide
     const { extra, footerY, headerInset } = layout
     const travel = 600 + extra / 2
     const chase = this.chase
-    const target = Math.floor((Math.min(ms, this.exit + halfSlide) - this.start - halfSlide) * 60 / 1000)
+    // Sample between adjacent 60 Hz commands. Flooring a slightly early
+    // refresh used to leave a runner still, then move it twice on the next one.
+    const time = (Math.min(ms, this.exit + halfSlide) - this.start - halfSlide) * 60 / 1000
+    const target = Math.ceil(time - 1e-8)
+    const lag = clamp(target - time)
     // Skip suspended time if the browser stopped delivering frames.
     this.frame = Math.max(this.frame, target - 600)
     while (this.frame < target) {
@@ -246,10 +268,11 @@ export class Wallpaper {
         this.picture.age += (chase.sinceHit < 26 ? 0.65 : 1) / 60
         if (this.picture.age >= this.picture.duration) this.picture = undefined
       }
-      if (!this.picture && this.frame >= 204 && ms < this.exit)
+      if (!this.picture && this.frame >= firstPicture && ms < this.exit)
         this.picture = drift(this.pictures.next(art.groups), art.palette)
     }
 
+    this.introLayout = phase >= 2 && this.frame < firstPicture ? layout : undefined
     ctx.save()
     ctx.beginPath()
     const top = 95 + headerInset
@@ -284,8 +307,10 @@ export class Wallpaper {
         608, floor - 256 - chase.blockY, 64, 64)
       for (const runner of [chase.luigi, chase.mario]) {
         if (runner.hidden) continue
+        const x = 640 + Math.round(runner.x - (runner.x - runner.previousX) * lag)
+        const y = Math.round(runner.y - (runner.y - runner.previousY) * lag)
         ctx.save()
-        ctx.translate(640 + Math.round(runner.x), floor - runner.y)
+        ctx.translate(x, floor - y)
         ctx.scale(runner.direction, 1)
         ctx.drawImage(art.characters, runner.sprite * 18, runner === chase.mario ? 1 : 18,
           16, 16, -32, -64, 64, 64)

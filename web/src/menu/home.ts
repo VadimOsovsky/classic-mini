@@ -103,10 +103,11 @@ export function drawHome(ctx: Context, art: Art, nav: Navigation, ms: number, op
   const resume = nav.slide(ms)
   const { height, footerY, centerY, hintsY } = nav.layout
   ctx.fillStyle = art.model === 'famicom' ? '#ebe2d5' : '#00153d'
-  ctx.fillRect(0, 0, 1280, height)
+  const partial = art.wallpaper && wallpaper?.clearIntro(ctx, nav.layout, ms)
+  if (!partial) ctx.fillRect(0, 0, 1280, height)
   const shift = wallpaper && art.wallpaper ? wallpaper.draw(ctx, art.wallpaper, nav.layout, ms) : 0
   if (shift >= 600) {
-    toolbar(ctx, art, nav, ms, true)
+    if (!partial) toolbar(ctx, art, nav, ms, true)
     art.sprite(ctx, 'menubar_L', -8, footerY, 1296, 120)
     return []
   }

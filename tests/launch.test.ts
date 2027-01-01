@@ -1185,6 +1185,93 @@ test('manual follows the selection in the menu and for an unidentified game, nev
   assert.deepEqual(ws.sent, [])
 })
 
+test('manual swipes keep both sheets moving from the drag, reusing adjacent pages', async t => {
+  storage.clear()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { window, canvas, dialog } = await open('manual-turn')
+  const { stage } = dialog
+  const created: HTMLCanvasElement[] = []
+  const motions: { target: HTMLCanvasElement, frames: Keyframe[], onfinish?: () => void }[] = []
+  let other: HTMLCanvasElement | undefined
+  Object.assign(stage, { append(sheet: HTMLCanvasElement) { other = sheet } })
+  Object.assign(document, { createElement() {
+    const sheet = {
+      style: {},
+      remove() { if (other === sheet) other = undefined },
+      animate(frames: Keyframe[]) {
+        const motion = { target: sheet, frames, cancel() {} }
+        motions.push(motion)
+        return motion
+      },
+    } as unknown as HTMLCanvasElement
+    created.push(sheet)
+    return sheet
+  } })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  const finish = () => new Promise(resolve => setImmediate(resolve))
+  tap(canvas, 832, 60)
+  await finish()
+  assert.equal(created.length, 1)
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  async function preload() {
+    t.mock.timers.tick(250)
+    await finish()
+  }
+  async function swipe(dx: number, target: HTMLCanvasElement) {
+    const old = stage.sheet
+    motions.length = 0
+    pointer(stage, 'pointerdown', 400, 364, 1, 0)
+    pointer(stage, 'pointermove', 400 + dx, 364, 1, 80)
+    const gap = Math.sign(dx) * 800
+    assert.equal(other, target)
+    assert.equal(old?.style.translate, dx + 'px')
+    assert.equal(other?.style.translate, dx - gap + 'px')
+    pointer(stage, 'pointerup', 400 + dx, 364, 1, 100)
+    await finish()
+    assert.equal(stage.sheet, target)
+    assert.equal(motions.length, 2)
+    assert.equal(motions[0].target, target)
+    assert.equal(motions[1].target, old)
+    assert.deepEqual(motions[0].frames.map(f => f.translate), [dx - gap + 'px', '0px'])
+    assert.deepEqual(motions[1].frames.map(f => f.translate), [dx + 'px', gap + 'px'])
+    motions[0].onfinish!()
+    assert.equal(other, undefined)
+  }
+  // A page finishing during the drag must not snap the sheet from a
+  // resisted offset straight to the full finger displacement.
+  pointer(stage, 'pointerdown', 600, 364, 1, 0)
+  pointer(stage, 'pointermove', 400, 364, 1, 80)
+  const before = parseFloat(created[0].style.translate)
+  await preload()
+  assert.equal(created.length, 2)
+  pointer(stage, 'pointermove', 398, 364, 1, 90)
+  const after = parseFloat(created[0].style.translate)
+  assert.ok(after < before && before - after < 2)
+  pointer(stage, 'pointercancel', 398, 364)
+  await swipe(-210, created[1])
+  await preload()
+  assert.equal(created.length, 3)
+  await swipe(180, created[0])
+  assert.equal(created[2].width, 0)
+  await preload()
+  assert.equal(created.length, 3)
+  await swipe(-150, created[1])
+  await preload()
+  await swipe(-150, created[3])
+  assert.equal(created[0].width, 0)
+  await preload()
+  assert.equal(created.length, 4)
+  press(ws, PAD_B)
+  assert.ok(created.every(page => page.width === 0))
+})
+
 test('manual pinch, pan and edge swipe stay in the reader and release capture independently', async t => {
   storage.clear()
   t.mock.timers.enable({ apis: ['setTimeout'] })
