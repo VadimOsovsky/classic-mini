@@ -2,12 +2,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { carouselHit, drawCarousel, expandGame } from '../web/src/menu/carousel.ts'
+import { CarouselScroll } from '../web/src/menu/carouselScroll.ts'
 import { Fonts, parseFont } from '../web/src/menu/fonts.ts'
 import { Navigation } from '../web/src/menu/navigation.ts'
 import { menuLayout } from '../web/src/menu/layout.ts'
-import { drawHome, drawPlaying, drawReturnButton, help, local } from '../web/src/menu/home.ts'
+import { drawHome, drawPlaying, drawReturnButton } from '../web/src/menu/home.ts'
+import { help, local } from '../web/src/menu/hud.ts'
 import { Panel } from '../web/src/menu/panel.ts'
-import { arrowHit, floatingHit, parsePoint, parseSlots, pointHit, slotHit, slotTarget } from '../web/src/menu/suspend.ts'
+import { arrowHit, floatingHit, pointHit, slotHit, slotTarget } from '../web/src/menu/suspend.ts'
 
 function scene(model: 'famicom' | 'nes' = 'famicom') {
   const games = Array.from({ length: 30 }, (_, i) => ({
@@ -35,6 +37,67 @@ function scene(model: 'famicom' | 'nes' = 'famicom') {
   }
   return { ctx, nav, art, sprites, images, draw }
 }
+
+test('drag tracks the finger across the seam and keeps slots with their game', () => {
+  const { nav, art, ctx, sprites } = scene()
+  nav.setSlots([{ id: '0123456789abcdef', seconds: 5 }, null, null, null], false)
+  assert.equal(nav.games[0].saveMask, 1)
+  nav.scroll = new CarouselScroll(nav.position(0), 0)
+  nav.scroll.drag(-0.75, 50)
+  drawCarousel(ctx, art, nav, 50)
+  assert.equal(nav.index, 0)
+  assert.equal(nav.highlighted, 29)
+  assert.equal(nav.games[0].saveMask, 1)
+  assert.equal(nav.games[29].saveMask, undefined)
+  assert.equal(carouselHit(art, nav, 50, 192, 360), 29)
+  assert.deepEqual(sprites.filter(([name]) => name === 'cursor_game_1.png').map(([, x]) => x), [56, 312])
+  assert.equal(nav.selectGame(), 'move')
+  assert.equal(nav.index, 29)
+  assert.equal(nav.position(50), 30.5)
+  assert.equal(nav.input('→', true, 51), 'move')
+  assert.equal(nav.index, 0)
+  assert.equal(nav.tick(291), undefined)
+  assert.equal(nav.tick(292), 'move')
+})
+
+test('flicks coast by speed, snap exactly and do not depend on frame rate', () => {
+  for (const sign of [-1, 1]) {
+    for (const interval of [8, 16, 80]) {
+      const scroll = new CarouselScroll(1.5, 0)
+      for (let t = interval; t <= 80; t += interval) scroll.drag(sign * t / 80, t)
+      scroll.release(80, true)
+      assert.ok(scroll.moving)
+      let previous = scroll.position
+      for (let t = 80 + interval; t <= 720; t += interval) {
+        scroll.tick(t)
+        assert.ok(sign * (scroll.position - previous) >= 0)
+        previous = scroll.position
+      }
+      assert.equal(scroll.position, 1.5 + sign * 3)
+      assert.equal(scroll.moving, false)
+    }
+  }
+})
+
+test('a pause drops momentum, a reversal changes direction and reduced motion skips the glide', () => {
+  const paused = new CarouselScroll(1.5, 0)
+  paused.drag(1.1, 60)
+  paused.drag(1.1, 220)
+  paused.release(220, true)
+  paused.tick(900)
+  assert.equal(paused.position, 2.5)
+  const reversed = new CarouselScroll(1.5, 0)
+  reversed.drag(2, 60)
+  reversed.drag(1, 120)
+  reversed.release(120, true)
+  reversed.tick(900)
+  assert.ok(reversed.position < 2.5)
+  const reduced = new CarouselScroll(1.5, 0)
+  reduced.drag(1.1, 60)
+  reduced.release(60, false)
+  assert.equal(reduced.position, 2.5)
+  assert.equal(reduced.moving, false)
+})
 
 test('only registered points for games with backup data warn, using the disk or cartridge icon', () => {
   const { sprites, nav, art, draw } = scene()
@@ -86,6 +149,54 @@ test('thumbnails keep the same baseline and touch targets across launch, Reset a
       }
     }
   }
+})
+
+test('the strip follows fractional drags and taps hit the visible thumbnail during easing', t => {
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => Reflect.deleteProperty(globalThis, 'matchMedia'))
+  const { ctx, art, images } = scene()
+  const games = Array.from({ length: 100 }, (_, i) => ({
+    code: String(i), title: String(i).padStart(3, '0'), players: 1,
+  }))
+  const nav = new Navigation('nes', games, { code: '50' })
+  function center(ms: number) {
+    images.length = 0
+    drawCarousel(ctx, art, nav, ms)
+    const [, x, y] = images.find(([code, , y]) => code === '50' && y === nav.layout.thumbBottom - 26)
+    assert.equal(carouselHit(art, nav, ms, x + 1, y + 1), 50)
+    return x + 13
+  }
+  assert.equal(center(0), 640)
+  nav.scroll = new CarouselScroll(nav.position(0), 0)
+  nav.scroll.drag(0.25, 30)
+  assert.equal(nav.highlighted, 50)
+  assert.equal(center(30), 640 - 27 / 4)
+  nav.selectGame(54, 30)
+  assert.equal(nav.index, 54)
+  assert.equal(center(30), 640 - 27 / 4)
+  const midway = center(110)
+  assert.ok(midway < 640 - 27 / 4 && midway > 640 - 4 * 27)
+  nav.input('←', true, 110)
+  assert.equal(center(110), midway)
+  assert.equal(center(270), 640 - 3 * 27)
+})
+
+test('thumbnail arrow crosses unequal widths smoothly and stays at the ends on wrap', () => {
+  const { nav, ctx, draw } = scene()
+  const arrows: number[] = []
+  ctx.translate = x => arrows.push(x)
+  nav.selectGame(20)
+  nav.scroll = new CarouselScroll(nav.position(0), 0)
+  for (const fraction of [0, 0.5, 1]) {
+    nav.scroll.drag(fraction, 100 * fraction)
+    draw(100 * fraction)
+  }
+  assert.equal(arrows[1], Math.floor((arrows[0] + arrows[2] + 1) / 2))
+  assert.equal(arrows[2] - arrows[0], 35)
+  nav.scroll.drag(9.4, 200)
+  assert.equal(nav.thumbnailPosition(200), 29)
+  nav.scroll.drag(9.6, 220)
+  assert.equal(nav.thumbnailPosition(220), 0)
 })
 
 test('a long thumbnail strip follows the selection without scaling or losing touch targets', () => {
@@ -389,6 +500,19 @@ test('both systems use the selected language and fall back only when the string 
   }
 })
 
+test('only NES substitutes English for missing slot labels', () => {
+  for (const model of ['nes', 'famicom'] as const) {
+    const { art, nav, ctx } = scene(model)
+    const labels: string[] = []
+    art.fonts.draw = (_, size, text) => { if (size === 'm') labels.push(text) }
+    nav.setSlots([null, null, null, null], false)
+    nav.input('↓', true, 0)
+    drawHome(ctx, art, nav, 500)
+    const empty = model === 'nes' ? 'NO DATA' : 'sys_resume_Empty'
+    assert.equal(labels.filter(text => text === empty).length, 4)
+  }
+})
+
 const nesAssets = 'assets/nes/usr/share/clover-ui/resources'
 for (const locale of ['eur_ru', 'usa_en', 'eur_fr', 'eur_de', 'eur_it', 'eur_es', 'eur_nl', 'eur_pt']) {
   const path = 'assets/nes/var/squashfs/usr/share/clover-ui/resources/strings/' + locale + '/strings.json'
@@ -415,7 +539,7 @@ for (const locale of ['eur_ru', 'usa_en', 'eur_fr', 'eur_de', 'eur_it', 'eur_es'
         nav.setSlots(slots, true)
         const check = (ms, keys, actions, showPoint) => {
           rows.length = 0
-          const targets = drawHome(ctx, art, nav, ms, undefined, showPoint ? point : undefined)
+          const targets = drawHome(ctx, art, nav, ms, { point: showPoint ? point : undefined })
           const labels = rows.filter(row => row.y === (actions ? 669 : 612))
           const prefix = actions ? 'sys_resume_hud_' : 'sys_gametitlelist_hud_'
           assert.deepEqual(labels.map(row => row.text), keys.map(k => strings[prefix + k]))
@@ -527,7 +651,7 @@ test('slot and floating clocks show each snapshot down to the second', () => {
   nav.input('↓', true, 0)
   for (const now of [500, 30000]) {
     times.length = 0
-    drawHome(ctx, art, nav, now, 0, point)
+    drawHome(ctx, art, nav, now, { point })
     assert.deepEqual(times.sort(), ['0:00:00', '0:00:19', '0:01:01', '0:59:59', '99:59:59'])
   }
 })
@@ -540,7 +664,7 @@ test('an occupied slot uses its screenshot and a single cursor on the point', ()
   }
   nav.setSlots([null, null, null, saved], false)
   nav.input('↓', true, 0)
-  const hints = drawHome(ctx, art, nav, 500, 0)
+  const hints = drawHome(ctx, art, nav, 500)
   assert.equal(hints.length, 5)
   assert.equal(sprites.filter(([name]) => name === 'resume_card_empty').length, 3)
   assert.equal(sprites.filter(([name]) => name?.startsWith('cursor_game_')).length, 9)
@@ -562,7 +686,7 @@ test('a save lands without waiting for MiSTer, with rollback and no provisional 
     art.fonts.draw = (_, size, text) => { if (size === 's' && /^\d+:/.test(text)) times.push(text) }
     function frame(ms) {
       sprites.length = images.length = times.length = 0
-      return drawHome(ctx, art, nav, ms, 0, point)
+      return drawHome(ctx, art, nav, ms, { point })
     }
     assert.equal(nav.input('A', true, 500), overwrite ? 'push' : 'save')
     if (overwrite) assert.equal(nav.tick(900), 'save')
@@ -591,7 +715,7 @@ test('a floating point and an occupied slot keep separate screenshots during ove
   const point = { code: nav.games[0].code, since: 0, seconds: 300, image: picture('new') }
   const saved = { id: '0123456789abcdef', seconds: 90, image: picture('old') }
   nav.setSlots([null, saved, null, null], true)
-  drawHome(ctx, art, nav, 300, 0, point)
+  drawHome(ctx, art, nav, 300, { point })
   assert.deepEqual(images.at(-1), ['new', -60, -55])
   assert.ok(pointHit(159, 588))
   assert.ok(pointHit(52, 534))
@@ -601,7 +725,7 @@ test('a floating point and an occupied slot keep separate screenshots during ove
   nav.selectSlot(1, 520)
   nav.input('A', true, 600)
   nav.tick(900)
-  assert.equal(drawHome(ctx, art, nav, 900, 0, point).length, 4)
+  assert.equal(drawHome(ctx, art, nav, 900, { point }).length, 4)
   assert.equal(slotHit(510, 540), 1)
   assert.equal(slotHit(510, 302), undefined)
   assert.equal(arrowHit(1, 654, 302), '→')
@@ -612,19 +736,5 @@ test('a floating point and an occupied slot keep separate screenshots during ove
   assert.ok(sprites.some(([name]) => name === 'resume_wingL_1'))
   for (const tile of ['registration_frame', 'registration_icon', 'meter_gauge', 'arrow_left', 'arrow_right']) {
     assert.ok(!sprites.some(([name]) => name === tile), tile)
-  }
-})
-
-test('temporary point and four-slot snapshots reject malformed data without clearing valid state', () => {
-  assert.equal(parsePoint('point -'), null)
-  assert.equal(parsePoint('point CLV-P-HABVJ 915 -')?.seconds, 915)
-  assert.equal(parsePoint('point CLV-P-HABVJ -1 -'), undefined)
-  assert.equal(parsePoint('point CLV-P-HABVJ 5 bogus'), undefined)
-  const slot = { id: 'fe821fb20c8de079', image: '-', seconds: 50 }
-  const snapshot = slots => parseSlots('slots CLV-P-HABVJ ' + JSON.stringify(slots))
-  assert.equal(snapshot([null, slot, null, null])?.slots[1]?.id, slot.id)
-  assert.equal(snapshot([null, slot, null]), undefined)
-  for (const value of [{ id: '-'}, { seconds: -2 }, { image: 'blob:invalid' }]) {
-    assert.equal(snapshot([null, { ...slot, ...value }, null, null]), undefined)
   }
 })

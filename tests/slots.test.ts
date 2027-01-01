@@ -1,10 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
-import { box, help } from '../web/src/menu/home.ts'
 import { Navigation } from '../web/src/menu/navigation.ts'
 import { SlotPanel, trash } from '../web/src/menu/slots.ts'
-import { drawPoint, drawSlots, parseSlots, pointErasure, pointHit, slotTarget, type Slots } from '../web/src/menu/suspend.ts'
+import { drawPoint, drawSlots, pointErasure, pointHit, slotTarget, type Slots } from '../web/src/menu/suspend.ts'
 
 const code = 'CLV-P-HABVJ'
 const first = { id: '000000000000000a', seconds: 60 }
@@ -18,25 +17,6 @@ function open(slots: Slots = saved, floating = false) {
   panel.enter(0)
   return panel
 }
-
-test('slot metadata requires an exact revision and a real boolean for protection', () => {
-  const packet = value => parseSlots('slots ' + code + ' ' + JSON.stringify([
-    { ...first, image: '-', ...value }, null, null, null,
-  ]))
-  assert.equal(packet({ locked: true })?.slots[0]?.locked, true)
-  assert.equal(packet({})?.slots[0]?.locked, false)
-  for (const invalid of [null, 1, 'false', {}]) assert.equal(packet({ locked: invalid }), undefined)
-  assert.equal(packet({ id: first.id.toUpperCase() }), undefined)
-})
-
-test('late carousel replies retain slot metadata without decoding offscreen previews', () => {
-  const png = 'iVBORw0KGgo='
-  const data = 'slots ' + code + ' ' + JSON.stringify([{ ...locked, image: png }, null, null, null])
-  const image = { src: 'data:image/png;base64,' + png } as HTMLImageElement
-  const point = { code, image, since: 0, seconds: 120 }
-  assert.deepEqual(parseSlots(data, point, 'CLV-P-HAAUJ')?.slots[0], { ...locked, image: undefined })
-  assert.equal(parseSlots(data, point, code)?.slots[0]?.image, image)
-})
 
 test('Down from a temporary point focuses the closest save, B restores the floating cursor', () => {
   const panel = open(saved, true)
@@ -95,7 +75,7 @@ function lockScene(locked: boolean, floating = false) {
   }
   function frame(age: number) {
     sprites.length = 0
-    drawSlots(ctx, art, nav, 1000 + age, 1, point, nav.slots, help, box)
+    drawSlots(ctx, art, nav, 1000 + age, 1, point)
     const lock = sprites.find(({ name }) => name === 'icon_lock' || name === 'icon_unlock')
     if (lock && nav.panel.mode === 'list') {
       const cursor = sprites.filter(({ name }) => name.startsWith('cursor_game_'))
@@ -325,7 +305,7 @@ for (const model of ['famicom', 'nes'] as const) {
       nav.input('↓', true, 0)
       const frame = ms => {
         sprites.clear()
-        return drawSlots(ctx, art, nav, ms, 1, point, nav.slots, help, box)
+        return drawSlots(ctx, art, nav, ms, 1, point)
       }
       assert.equal(frame(500).length, 4)
       assert.ok(sprites.has('registration_frame'))

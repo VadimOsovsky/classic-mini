@@ -1,6 +1,6 @@
 import type { Art, Game } from './types.ts'
 import type { FontSize } from './fonts.ts'
-import { local } from './home.ts'
+import { local } from './hud.ts'
 
 type Line = { text: string, font: FontSize }
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0

@@ -3,7 +3,7 @@ import { assetRoot } from '../connection.ts'
 import type { Art } from './types.ts'
 import type { Navigation } from './navigation.ts'
 import { deleteMs, dragTarget, slotX, trash, type SlotPanel } from './slots.ts'
-import type { help, box } from './home.ts'
+import { box, help, local, type Hint, type HintArea } from './hud.ts'
 
 export interface SuspendPoint {
   code: string
@@ -21,64 +21,19 @@ export interface SavedPoint {
 
 export type Slots = (SavedPoint | null)[]
 
-const validTime = (seconds: number) => Number.isSafeInteger(seconds) && seconds >= 0
-const validImage = (value: string) => value === '-' ||
-  (typeof value === 'string' && value.length % 4 === 0 && /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value))
-
-// Loading a thumbnail is independent of the menu's fade and input handling.
-function decode(png: string, current?: HTMLImageElement) {
-  if (png === '-') return
-  const src = 'data:image/png;base64,' + png
-  if (current?.src === src) return current
-  const image = new Image()
-  image.src = src
-  return image
-}
-
-export function parsePoint(message: string): SuspendPoint | null | undefined {
-  if (message === 'point -') return null
-  const match = /^point (CLV-P-[A-Z0-9]{5}) (\d+) (\S+)$/.exec(message)
-  if (!match || !validTime(Number(match[2])) || !validImage(match[3])) return
-  return { code: match[1], seconds: Number(match[2]), image: decode(match[3]), since: performance.now() }
-}
-
-export function parseSlots(message: string, point?: SuspendPoint, previewsFor?: string): { code: string, slots: Slots } | undefined {
-  const match = /^slots (CLV-P-[A-Z0-9]{5}) (\[.*\])$/.exec(message)
-  if (!match) return
-  let items: unknown
-  try { items = JSON.parse(match[2]) } catch { return }
-  if (!Array.isArray(items) || items.length !== 4) return
-  for (const item of items) {
-    if (item === null) continue
-    if (typeof item?.id !== 'string' || !/^[a-f0-9]{16}$/.test(item.id) ||
-        ('locked' in item && typeof item.locked !== 'boolean') ||
-        !validTime(item.seconds) || !validImage(item.image)) return
-  }
-  const current = point?.code === match[1] ? point.image : undefined
-  // A reply can arrive after the carousel has moved on. Only the save
-  // indicators are still needed for those games, not the four PNGs.
-  const previews = previewsFor === undefined || previewsFor === match[1]
-  const slots = items.map(item => item && {
-    id: item.id, seconds: item.seconds, locked: item.locked ?? false,
-    image: previews ? decode(item.image, current) : undefined,
-  })
-  return { code: match[1], slots }
-}
-
 type Context = CanvasRenderingContext2D
-type Hint = Parameters<typeof help>[2][number]
 const centre = { align: 'center', valign: 'middle' } as const
 const clamp = (x: number) => Math.min(1, Math.max(0, x))
 const outExpo = (x: number) => x >= 1 ? 1 : 1.001 * (1 - 2 ** (-10 * clamp(x)))
 const inExpo = (x: number) => x <= 0 ? 0 : 2 ** (10 * (clamp(x) - 1)) - 0.001
 const outSine = (x: number) => Math.sin(clamp(x) * Math.PI / 2)
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
-const local = (art: Art, key: string, en: string) => {
-  const label = art.text(key)
-  return art.model === 'nes' && (!label || label === key) ? en : label
-}
 const homeX = 159, homeY = 588
 const floatingY = 330
+
+function slotText(art: Art, key: string, english: string) {
+  return art.model === 'nes' ? local(art, key, english) : art.text(key)
+}
 
 export function pointHit(x: number, y: number, active = true) {
   if (!active) return Math.abs(x - 135) <= 78 && Math.abs(y - 603) <= 58
@@ -114,7 +69,7 @@ const hints: Record<SlotPanel['mode'], Hint[]> = {
   confirm: [],
 }
 
-export function slotTarget(nav: Navigation, x: number, y: number, areas: ReturnType<typeof help>) {
+export function slotTarget(nav: Navigation, x: number, y: number, areas: HintArea[]) {
   const { mode, slot } = nav.panel
   if (mode === 'confirm') {
     if (Math.abs(y - nav.layout.centerY - 132) <= 24) {
@@ -268,7 +223,7 @@ function savedCard(ctx: Context, art: Art, point: Omit<SavedPoint, 'id'>, i: num
 }
 
 function registration(ctx: Context, art: Art) {
-  const label = local(art, 'sys_resume_hud_Register', 'Save')
+  const label = slotText(art, 'sys_resume_hud_Register', 'Save')
   const width = Math.min(150, art.fonts.measure('s', label))
   art.sprite(ctx, 'registration_frame', -99, 75, 198, 72)
   art.sprite(ctx, 'registration_icon', -21 - width / 2, 102, 42, 36)
@@ -435,7 +390,7 @@ function moveCard(ctx: Context, art: Art, panel: SlotPanel, ms: number) {
   if (deleting) drawBin()
 }
 
-function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawBox: typeof box) {
+function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number) {
   const { panel, layout } = nav
   // Start just below the viewport. If cancelled mid-slide, return from
   // the current position instead of jumping to the centre first.
@@ -445,9 +400,9 @@ function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawB
   const hiddenY = layout.height + 374 / 2 + 12
   ctx.save()
   ctx.translate(640, Math.round(mix(hiddenY, layout.centerY, progress)))
-  drawBox(ctx, art, 646, 374)
+  box(ctx, art, 646, 374)
   art.sprite(ctx, 'icon_exclamation', -36, -168, 72, 72)
-  const text = local(art, 'sys_resume_1_select_delete_dialog_Confitm',
+  const text = slotText(art, 'sys_resume_1_select_delete_dialog_Confitm',
     'Delete this suspend point?\nOnce deleted, it cannot be restored.')
   const lines = art.fonts.wrap('m', text, 528)
   for (const [i, line] of lines.entries()) {
@@ -456,7 +411,7 @@ function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawB
   for (const yes of [false, true]) {
     const x = yes ? 144 : -144
     const focused = (panel.effect?.kind === 'delete' || panel.confirmYes) === yes
-    const label = local(art, 'sys_resume_select_delete_dialog_cm_' + (yes ? 'Yes' : 'No'), yes ? 'Delete' : 'Cancel')
+    const label = slotText(art, 'sys_resume_select_delete_dialog_cm_' + (yes ? 'Yes' : 'No'), yes ? 'Delete' : 'Cancel')
     art.sprite(ctx, focused ? 'btn_dialog_on' : 'btn_dialog_off', x - 120, 108, 240, 48)
     art.fonts.draw(ctx, 'm', label, x, 132, { ...centre, color: '#000', maxWidth: 216 })
   }
@@ -464,9 +419,8 @@ function deleteDialog(ctx: Context, art: Art, nav: Navigation, ms: number, drawB
 }
 
 export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, resume: number,
-                          point: SuspendPoint | undefined, slots: Slots | undefined,
-                          drawHints: typeof help, drawBox: typeof box, launchScale = 1) {
-  const { panel } = nav
+                          point?: SuspendPoint, launchScale = 1) {
+  const { panel, slots } = nav
   const { slot, effect: fx } = panel
   const landed = panel.landedSlot(ms)
   const mode = landed === undefined ? panel.mode : 'list'
@@ -486,7 +440,7 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   art.sprite(ctx, 'resumebg', -2, 369, 1284, 354)
   art.sprite(ctx, 'resumebg_tail', 592 + nav.offset * nav.layout.stride, 324, 96, 54)
   if (!point || landed !== undefined) {
-    const title = local(art, 'sys_resume_Title', 'Suspend Point List')
+    const title = slotText(art, 'sys_resume_Title', 'Suspend Point List')
     const x = 640 - (76 + art.fonts.measure('l', title)) / 2
     art.sprite(ctx, 'icon_Resume', x, 366, 72, 72)
     art.fonts.draw(ctx, 'l', title, x + 76, 399, {
@@ -506,7 +460,8 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
     const lifted = moving && (i === (panel.source ?? fx?.from) || (swapping && i === fx.to))
     if (lifted || !item || (saving && fx.from === i)) {
       art.sprite(ctx, 'resume_card_empty', cx - 102, 450, 204, 180)
-      art.fonts.draw(ctx, 'm', slots ? local(art, 'sys_resume_Empty', 'NO DATA') : '...', cx, 540, { ...centre, color: '#000' })
+      const label = slots ? slotText(art, 'sys_resume_Empty', 'NO DATA') : '...'
+      art.fonts.draw(ctx, 'm', label, cx, 540, { ...centre, color: '#000' })
       continue
     }
     const active = !moving && mode === 'list' && nav.focus === 'slots' && i === slot
@@ -548,14 +503,14 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
   }
   ctx.restore()
   if (moving) moveCard(ctx, art, panel, ms)
-  const targets = drawHints(ctx, art, hints[moving ? 'move' : mode], 'sys_resume_hud_', 669, 'resume')
+  const targets = help(ctx, art, hints[moving ? 'move' : mode], 'sys_resume_hud_', 669, 'resume')
   const elapsed = ms - nav.focusAt
   if (slots && mode === 'empty' && !moving && nav.focus === 'slots' && elapsed < 3000) {
     ctx.save()
     ctx.globalAlpha *= clamp(3 - elapsed / 1000)
     ctx.translate(640, 615)
-    drawBox(ctx, art, 800, 48, true)
-    art.fonts.draw(ctx, 'm', local(art, 'sys_resume_explanation',
+    box(ctx, art, 800, 48, true)
+    art.fonts.draw(ctx, 'm', slotText(art, 'sys_resume_explanation',
       'Press RESET during a game to create a suspend point.'), 0, 0, { ...centre, maxWidth: 775 })
     ctx.restore()
   }
@@ -574,6 +529,6 @@ export function drawSlots(ctx: Context, art: Art, nav: Navigation, ms: number, r
     ctx.restore()
   }
   ctx.restore()
-  if (mode === 'confirm' || ms - panel.dialogOutAt < 200) deleteDialog(ctx, art, nav, ms, drawBox)
+  if (mode === 'confirm' || ms - panel.dialogOutAt < 200) deleteDialog(ctx, art, nav, ms)
   return targets
 }

@@ -57,6 +57,8 @@ class Socket {
   readyState = 1
   sent: string[] = []
   queries: string[] = []
+  onerror!: () => void
+  onclose!: () => void
   onmessage!: (event: { data: string }) => void
   url: URL
   constructor(url: URL) { this.url = url; sockets.push(this) }
@@ -254,10 +256,12 @@ function press(ws: Socket, code: number) {
   ws.receive(`key 1 ${code} 0`)
 }
 
-function pointer(canvas: EventTarget, type: string, clientX: number, clientY: number, pointerId = 1) {
-  canvas.dispatchEvent(Object.assign(new Event(type), {
+function pointer(canvas: EventTarget, type: string, clientX: number, clientY: number, pointerId = 1, time?: number) {
+  const event = Object.assign(new Event(type), {
     pointerId, isPrimary: pointerId === 1, button: 0, clientX, clientY,
-  }))
+  })
+  if (time !== undefined) Object.defineProperty(event, 'timeStamp', { value: time })
+  canvas.dispatchEvent(event)
 }
 
 function tap(canvas: EventTarget, clientX: number, clientY: number) {
@@ -381,7 +385,6 @@ test('Mini overrides local settings, rapid taps survive older replies and failed
   ws.receive('menu')
   assert.equal(canvas.lang, 'ru')
   tap(canvas, 640, 60)
-  tap(canvas, 640, 60)
   tap(canvas, 1030, 312)
   tap(canvas, 1030, 312)
   assert.deepEqual(ws.sent, ['settings nes {"language":"en"}', 'settings nes {"language":"fr"}'])
@@ -447,7 +450,6 @@ test('NES region follows MiSTer acknowledgements and reloads slots for the same 
   await Promise.resolve()
   assert.match(canvas.name, /^Probotector II/)
   tap(canvas, 640, 60)
-  tap(canvas, 640, 60)
   tap(canvas, 1030, 408)
   assert.deepEqual(ws.sent, ['region nes us'])
   assert.match(canvas.name, /^Probotector II/)
@@ -473,7 +475,6 @@ test('Famicom waits for the region acknowledgement, forces AV and restores Japan
   ws.receive('menu')
   await Promise.resolve()
   tap(canvas, 640, 60)
-  tap(canvas, 640, 60)
   tap(canvas, 1030, 408)
   ws.receive('region eu')
   tap(canvas, 650, 408)
@@ -491,7 +492,6 @@ test('Famicom waits for the region acknowledgement, forces AV and restores Japan
   assert.equal(ws.sent[2], 'launch famicom CLV-P-HABVJ av')
   assert.equal(saved().display, 'rf')
   ws.receive('error unavailable')
-  tap(canvas, 640, 60)
   tap(canvas, 640, 60)
   press(ws, 707)
   press(ws, PAD_A)
@@ -513,7 +513,6 @@ test('Dendy sync before preload keeps suspend points on AV and legacy Famicom fa
   ws.receive('point CLV-P-HABVJ 7 -')
   ws.receive('menu')
   await Promise.resolve()
-  tap(canvas, 640, 60)
   tap(canvas, 640, 60)
   tap(canvas, 650, 408)
   assert.equal(label.textContent, 'Сначала сохраните временную точку')
@@ -564,7 +563,6 @@ test('disconnect cancels an unacknowledged Famicom region change and its timeout
   ws.receive('menu')
   await Promise.resolve()
   tap(canvas, 640, 60)
-  tap(canvas, 640, 60)
   tap(canvas, 1030, 408)
   assert.deepEqual(ws.sent, ['region famicom dendy'])
   press(ws, PAD_B)
@@ -584,13 +582,11 @@ test('Famicom preview region survives reload independently of the NES preview an
   storage.set('classic-mini.preview.region', 'eu')
   const preview = await open('?preview=famicom&test=region-preview')
   tap(preview.canvas, 640, 60)
-  tap(preview.canvas, 640, 60)
   tap(preview.canvas, 1030, 408)
   preview.window.dispatchEvent(new Event('pagehide'))
   assert.equal(storage.get('classic-mini.preview.region'), 'eu')
   assert.equal(storage.get('classic-mini.preview.famicom.region'), 'dendy')
   const reload = await open('?preview=famicom&test=region-reload')
-  tap(reload.canvas, 448, 60)
   tap(reload.canvas, 448, 60)
   reload.tick(performance.now() + 300)
   assert.equal(reload.canvas.sprites.filter(name => name === 'tv_frame').length, 1)
@@ -629,13 +625,11 @@ test('language changes by controller and touch persist per model without launchi
   await power('nes')
   assert.equal(canvas.lang, 'en')
   tap(canvas, 640, 60)
-  tap(canvas, 640, 60)
   tap(canvas, 650, 312)
   assert.equal(canvas.lang, 'ru')
   assert.equal(JSON.parse(storage.get('classic-mini.nes')!).display, 'av')
   await power('famicom')
   assert.equal(canvas.lang, 'ru')
-  tap(canvas, 640, 60)
   tap(canvas, 640, 60)
   tap(canvas, 650, 312)
   assert.equal(canvas.lang, 'en')
@@ -1396,7 +1390,6 @@ test('touch selects either display card directly, with no action in the gap or m
   await Promise.resolve()
   const mode = () => JSON.parse(storage.get('classic-mini.nes')!).display
   tap(canvas, 448, 60)
-  tap(canvas, 448, 60)
   tick(performance.now() + 300)
   tap(canvas, 448, 360)
   assert.equal(mode(), 'av')
@@ -1980,6 +1973,25 @@ test('preview never creates a WebSocket, including on launch or reconnect', asyn
   assert.equal(sockets.length, count)
 })
 
+test('a preview wakes on the game launched after Reset, even with another game in the URL', async t => {
+  storage.clear()
+  const count = sockets.length
+  const { canvas, window, reset } = await open('?preview=famicom&playing=1&game=CLV-P-HAAUJ&test=wake')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  assert.equal(canvas.name, 'CLV-P-HAAUJ')
+  reset.click()
+  for (const code of ['ArrowRight', 'Enter']) {
+    window.dispatchEvent(Object.assign(new Event('keydown'), { code }))
+    window.dispatchEvent(Object.assign(new Event('keyup'), { code }))
+  }
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.ok(!reset.hidden)
+  window.dispatchEvent(new Event('online'))
+  assert.equal(canvas.name, 'CLV-P-HABVJ')
+  assert.ok(!reset.hidden)
+  assert.equal(sockets.length, count)
+})
+
 test('idle menu consumes the entire wake gesture and never sends an automatic launch', async t => {
   storage.clear()
   let now = 100
@@ -2131,6 +2143,59 @@ test('model heartbeats without a mode trigger a fresh handshake', async t => {
   assert.ok(label.hidden && !canvas.hidden)
 })
 
+test('socket error followed by close reconnects once and ignores the old session', async t => {
+  storage.clear()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { window, canvas, label } = await open('connection-loss')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const before = sockets.length
+  const old = sockets.at(-1)!
+  old.receive('nes')
+  old.receive('menu')
+  await Promise.resolve()
+  old.onerror()
+  old.onclose()
+  assert.equal(old.readyState, 3)
+  assert.equal(label.textContent, 'нет связи с MiSTer')
+  t.mock.timers.tick(1500)
+  assert.equal(sockets.length, before + 1)
+  const fresh = sockets.at(-1)!
+  fresh.receive('famicom')
+  fresh.receive('menu')
+  await Promise.resolve()
+  old.receive('off')
+  old.onerror()
+  t.mock.timers.tick(1500)
+  assert.equal(sockets.length, before + 1)
+  assert.equal(canvas.hidden, false)
+  assert.equal(label.dataset.state, 'famicom')
+})
+
+test('a failed send returns to the menu and clears the request timeout', async t => {
+  storage.clear()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { window, label, reset } = await open('failed-send')
+  t.after(() => window.dispatchEvent(new Event('pagehide')))
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  t.mock.method(ws, 'send', () => { throw Error('socket closed') }, { times: 1 })
+  press(ws, PAD_A)
+  assert.equal(label.textContent, 'Не удалось запустить игру')
+  assert.equal(label.dataset.error, '')
+  t.mock.timers.tick(2000)
+  assert.equal(label.dataset.error, undefined)
+  assert.ok(label.hidden)
+  ws.receive('nes')
+  t.mock.timers.tick(6000)
+  assert.ok(label.hidden)
+  press(ws, PAD_A)
+  assert.equal(ws.sent.length, 1)
+  ws.receive('playing CLV-P-NAAAE')
+  assert.ok(!reset.hidden)
+})
+
 test('a stale load cannot replace a newer session of the same model', async t => {
   const { window, canvas, label } = await open('menu-race')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
@@ -2224,37 +2289,122 @@ test('joining a launch shows the running game without repeating the startup fade
   assert.equal(canvas.hidden, false)
 })
 
-test('touch input follows the visible menu and cancels across resize', async t => {
+test('only a distinct tap on a selected cover launches, even after a drag back or a cancelled contact', async t => {
   storage.clear()
-  const { canvas, window } = await open('touch')
+  const { canvas, window } = await open('touch-launch')
   t.after(() => window.dispatchEvent(new Event('pagehide')))
   const ws = sockets.at(-1)!
-  ws.receive('famicom')
+  ws.receive('nes')
   ws.receive('menu')
   await Promise.resolve()
-  function pointer(type: string, x: number, y: number) {
-    canvas.dispatchEvent(Object.assign(new Event(type), {
-      pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y,
-    }))
+  pointer(canvas, 'pointerdown', 256, 360)
+  pointer(canvas, 'pointermove', 512, 360)
+  pointer(canvas, 'pointerup', 256, 360)
+  pointer(canvas, 'pointerdown', 256, 360)
+  pointer(canvas, 'pointercancel', 256, 360)
+  pointer(canvas, 'pointerup', 256, 360)
+  tap(canvas, 512, 360)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  tap(canvas, 660, 550)
+  assert.deepEqual(ws.sent, [])
+  pointer(canvas, 'pointerdown', 512, 360)
+  pointer(canvas, 'lostpointercapture', 256, 360, 2)
+  pointer(canvas, 'pointercancel', 256, 360, 2)
+  pointer(canvas, 'pointerup', 512, 360)
+  assert.deepEqual(ws.sent, ['launch nes CLV-P-NABVE rgb'])
+})
+
+test('carousel requests slots once at rest, and a tap brakes without launching', async t => {
+  storage.clear()
+  const { canvas, window, tick } = await open('touch-glide')
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  function flick() {
+    pointer(canvas, 'pointerdown', 768, 360, 1, now)
+    pointer(canvas, 'pointermove', 512, 360, 1, now += 80)
+    pointer(canvas, 'pointerup', 512, 360, 1, now)
+    pointer(canvas, 'lostpointercapture', 512, 360)
   }
-  const first = canvas.name
-  for (const [width, height] of [[1280, 480], [1180, 820], [1024, 768], [768, 1024], [844, 390]]) {
+  flick()
+  tick(now += 100)
+  assert.deepEqual(ws.queries, ['slots nes CLV-P-NAAAE'])
+  tick(now += 600)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  assert.deepEqual(ws.queries, ['slots nes CLV-P-NAAAE', 'slots nes CLV-P-NABVE'])
+  flick()
+  tap(canvas, 512, 360)
+  tick(now += 700)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  assert.equal(ws.queries.length, 2)
+  assert.deepEqual(ws.sent, [])
+})
+
+test('a controller takes over a drag or glide immediately and keeps native repeat timing', async t => {
+  storage.clear()
+  const { canvas, window, tick } = await open('touch-controller')
+  const ws = sockets.at(-1)!
+  ws.receive('nes')
+  ws.receive('menu')
+  await Promise.resolve()
+  Object.assign(globalThis, { matchMedia: () => ({ matches: true }) })
+  t.after(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(globalThis, 'matchMedia')
+  })
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  pointer(canvas, 'pointerdown', 768, 360, 1, now)
+  pointer(canvas, 'pointermove', 512, 360, 1, now += 80)
+  ws.receive('key 1 705 1')
+  pointer(canvas, 'pointerup', 256, 360)
+  assert.equal(canvas.name, 'CLV-P-NAAAE')
+  tick(now += 240)
+  assert.equal(canvas.name, 'CLV-P-NAAAE')
+  tick(now += 1)
+  assert.equal(canvas.name, 'CLV-P-NABVE')
+  ws.receive('key 1 705 0')
+  tick(now += 500)
+  pointer(canvas, 'pointerdown', 768, 360, 1, now)
+  pointer(canvas, 'pointerup', 512, 360, 1, now += 80)
+  press(ws, PAD_A)
+  tick(now += 700)
+  assert.deepEqual(ws.sent, ['launch nes CLV-P-NAAAE rgb'])
+})
+
+for (const [width, height] of [[1280, 480], [1180, 820], [1024, 768], [768, 1024], [844, 390]]) {
+  test(`touch follows the visible menu at ${width} × ${height} and cancels across resize`, async t => {
+    storage.clear()
+    const { canvas, window } = await open('touch-' + width)
+    t.after(() => window.dispatchEvent(new Event('pagehide')))
+    const ws = sockets.at(-1)!
+    ws.receive('famicom')
+    ws.receive('menu')
+    await Promise.resolve()
+    const first = canvas.name
     canvas.resize(width, height)
     const scale = canvas.rect.width / 1280
     const x = canvas.rect.left + 512 * scale
-    pointer('pointerdown', x, height / 2)
+    pointer(canvas, 'pointerdown', x, height / 2)
     window.dispatchEvent(new Event('resize'))
-    pointer('pointerup', x, height / 2)
+    pointer(canvas, 'pointerup', x, height / 2)
     assert.equal(canvas.name, first)
-    pointer('pointerdown', x, height / 2)
-    pointer('pointerup', x, height / 2)
+    tap(canvas, x, height / 2)
     assert.notEqual(canvas.name, first)
-    pointer('pointerdown', x, height / 2)
-    pointer('pointerup', x + scale * 80, height / 2)
+    pointer(canvas, 'pointerdown', x, height / 2)
+    pointer(canvas, 'pointerup', x + scale * 80, height / 2)
     assert.equal(canvas.name, first)
-  }
-  assert.deepEqual(ws.sent, [])
-})
+    assert.deepEqual(ws.sent, [])
+  })
+}
 
 test('standby sound and menu playback across power cycles and Reset', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] })
@@ -2380,7 +2530,6 @@ test('standby sound and menu playback across power cycles and Reset', async t =>
   assert.equal(active.size, 0)
   assert.equal(fades[1].cancelled, true)
   assert.equal(canvas.hidden, false)
-  tap(canvas, 448, 60)
   tap(canvas, 448, 60)
   tap(canvas, 448, 360)
   assert.equal(active.size, 0)

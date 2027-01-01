@@ -1,6 +1,4 @@
 import type { Navigation } from './navigation.ts'
-import type { Slots } from './suspend.ts'
-import { slotMask } from './slots.ts'
 import type { Art, Game } from './types.ts'
 
 const cx = 640
@@ -79,7 +77,7 @@ export function expandGame(ctx: CanvasRenderingContext2D, art: Art, nav: Navigat
 
 // sys_thumbnail_icon uses actual PNG widths and 1 px horizontal spacing.
 // The Famicom set has several different box proportions in the same row.
-function thumbnails(art: Art, nav: Navigation) {
+function thumbnails(art: Art, nav: Navigation, ms: number) {
   const { thumbBottom } = nav.layout
   let x = 0
   const strip = nav.games.map(game => {
@@ -89,14 +87,21 @@ function thumbnails(art: Art, nav: Navigation) {
     return item
   })
   const width = x - 1
-  const selected = strip[nav.index]
+  // Interpolate between image centres, since adjacent covers may differ
+  // in both width and height. Drawing and hit testing use the same offset.
+  const position = nav.thumbnailPosition(ms)
+  const left = strip[Math.floor(position)], right = strip[Math.ceil(position)]
+  const t = position - Math.floor(position)
+  const a = left.x + left.image.naturalWidth / 2
+  const b = right.x + right.image.naturalWidth / 2
+  const center = a + (b - a) * t
   // Keep short catalogues centred. Pan long ones with the selection, stopping
   // at either end with enough room for the arrow over the outermost cover.
   const margin = 24
   const offset = width <= 1280 - 2 * margin ? cx - width / 2
-    : Math.max(1280 - margin - width, Math.min(margin, cx - selected.x - selected.image.naturalWidth / 2))
+    : Math.max(1280 - margin - width, Math.min(margin, cx - center))
   for (const item of strip) item.x += offset
-  return strip
+  return { strip, arrowX: center + offset, arrowY: left.y + (right.y - left.y) * t }
 }
 
 export function carouselHit(art: Art, nav: Navigation, ms: number, x: number, y: number) {
@@ -108,7 +113,7 @@ export function carouselHit(art: Art, nav: Navigation, ms: number, x: number, y:
       return wrap(index, nav.games.length)
     }
   } else if (y >= thumbBottom - 40 && y < thumbBottom) {
-    const strip = thumbnails(art, nav)
+    const { strip } = thumbnails(art, nav, ms)
     const index = strip.findIndex(t => x >= t.x && x < t.x + t.image.naturalWidth && y >= t.y)
     if (index >= 0) return index
   }
@@ -131,9 +136,9 @@ function backupWarning(ctx: CanvasRenderingContext2D, art: Art, game: Game, x: n
 }
 
 export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navigation,
-                             ms: number, resumeProgress = 0, pointFocused = false, saved?: Slots, slide = 0) {
-  const { games, index } = nav
-  if (saved && !nav.panel.preview) games[index].saveMask = slotMask(saved)
+                             ms: number, pointFocused = false, slide = 0) {
+  const { games, highlighted: index } = nav
+  const resumeProgress = nav.lift(ms)
   const landed = nav.panel.landedSlot(ms)
   const titleY = nav.layout.titleY - 52 * resumeProgress - slide
   const { stride, cardLift } = nav.layout
@@ -145,16 +150,26 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
   })
 
   const center = nav.position(ms)
+  const focus = center + nav.offset
   const showCursor = nav.focus !== 'top' && !pointFocused
   for (let i = Math.ceil(center - 3); i <= center + 3; i++) {
     const slot = wrap(i, games.length)
     const x = cx + (i - center) * stride
     const game = games[slot]
-    const pending = slot === index && landed !== undefined ? 1 << landed : 0
-    card(ctx, art, game, nav.layout, x, cardY, nav.cardAlpha(slot, ms), (game.saveMask ?? 0) | pending,
-      game.code === nav.pointCode, showCursor && i === index)
+    const pending = slot === nav.index && landed !== undefined ? 1 << landed : 0
+    // Crossfade the two neighbouring frames with the finger. A stationary
+    // cursor would cut across both covers midway through a drag.
+    const active = nav.scroll ? Math.max(0, 1 - Math.abs(i - focus)) : nav.cardAlpha(slot, ms)
+    card(ctx, art, game, nav.layout, x, cardY, active, (game.saveMask ?? 0) | pending,
+      game.code === nav.pointCode, showCursor && i === (nav.scroll ? Math.round(focus) : index))
+    if (nav.scroll && active > 0) {
+      ctx.save()
+      ctx.globalAlpha *= active
+      cardCursor(ctx, art, nav.layout, x, cardY)
+      ctx.restore()
+    }
   }
-  if (showCursor) {
+  if (showCursor && !nav.scroll) {
     const frame = nav.cursorFrame(ms)
     cardCursor(ctx, art, nav.layout, frame.x, frame.y - slide, frame.width, frame.height)
   }
@@ -162,7 +177,7 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
     backupWarning(ctx, art, games[index], cx + nav.offset * stride, cardY)
   }
 
-  const strip = thumbnails(art, nav)
+  const { strip, arrowX, arrowY } = thumbnails(art, nav, ms)
   // An odd-width strip starts on a half-pixel. Clover filters the texture
   // images here but uses nearest-neighbour sampling for its animated arrow.
   ctx.save()
@@ -171,9 +186,8 @@ export function drawCarousel(ctx: CanvasRenderingContext2D, art: Art, nav: Navig
   for (const { image, x, y } of strip) {
     if (x + image.naturalWidth > 0 && x < 1280) ctx.drawImage(image, x, y)
   }
-  const selected = strip[index]
   ctx.imageSmoothingEnabled = false
-  ctx.translate(Math.floor(selected.x + selected.image.naturalWidth / 2), selected.y)
+  ctx.translate(Math.floor(arrowX), Math.round(arrowY))
   ctx.scale(1, -1)
   art.sprite(ctx, art.animation('cursor_thumbnails', ms), -18, 0, 36, 24)
   ctx.restore()

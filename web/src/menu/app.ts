@@ -1,23 +1,35 @@
-import type { Art, Game, Language } from './types.ts'
-import { menuLanguage, regionalTitle, regions, returnToMenu, type Region } from './language.ts'
-import { Navigation, type Action, type Selection } from './navigation.ts'
-import { drawHome, drawPlaying, drawReturnButton, entries, manualHit, pointHit, type Slots, type SuspendPoint } from './home.ts'
-import { pointErasure, slotTarget } from './suspend.ts'
+import type { Art, Game } from './types.ts'
+import { regionalTitle, regions, returnToMenu, type Region } from './language.ts'
+import { Navigation, type Action } from './navigation.ts'
+import { loadMenuState, saveMenuState } from './storage.ts'
+import type { Settings } from './settings.ts'
+import { drawHome, drawPlaying, drawReturnButton, manualHit } from './home.ts'
+import { topButtons, type HintArea } from './hud.ts'
+import { pointErasure, pointHit, slotTarget, type Slots, type SuspendPoint } from './suspend.ts'
 import { deleteMs } from './slots.ts'
 import { carouselHit, expandGame } from './carousel.ts'
-import { blackOutMs } from './motion.ts'
-import { Panel, type DisplayMode } from './panel.ts'
+import { CarouselScroll } from './carouselScroll.ts'
+import { blackOutMs, motionEnabled } from './motion.ts'
+import { Panel } from './panel.ts'
 import { sound } from './audio.ts'
 import { menuLayout } from './layout.ts'
 import { idleDelay, Pictures, Wallpaper } from './wallpaper.ts'
 
-type History = Record<string, { playCount: number, recent: number }>
-export type Settings = { language: Language, display: DisplayMode, toggles: boolean[], sort: number }
-export type MenuCommand = { type: 'manual' } | { type: 'region', region: Region } | { type: 'slots', verifyHold?: boolean } |
-  { type: 'settings' } |
-  { type: 'launch' | 'resumePoint' } |
-  { type: 'save' | 'resume' | 'lock' | 'delete', slot: number, id: string } |
-  { type: 'move', slot: number, id: string, dest: number, other: string }
+type PlayCommand =
+  | { type: 'launch' | 'resumePoint' }
+  | { type: 'resume', slot: number, id: string }
+
+export type GameCommand =
+  | PlayCommand
+  | { type: 'slots', verifyHold?: boolean }
+  | { type: 'save' | 'lock' | 'delete', slot: number, id: string }
+  | { type: 'move', slot: number, id: string, dest: number, other: string }
+
+export type MenuCommand =
+  | GameCommand
+  | { type: 'manual' }
+  | { type: 'settings' }
+  | { type: 'region', region: Region }
 
 export class Menu {
   private ctx: CanvasRenderingContext2D
@@ -29,10 +41,10 @@ export class Menu {
   private erasure?: ReturnType<typeof pointErasure>
   private launch?: { blackAt: number, onBlack: () => void }
   private request: (command: MenuCommand) => void
-  editPending = false
+  pendingEdit?: { code: string, type: 'lock' | 'delete' | 'move', id: string }
   private saving?: { slot: number, point: SuspendPoint, before: Slots }
   get savePending() { return !!this.saving }
-  private options: Panel['options'] = { display: 'rgb', toggles: [true, false, false] }
+  private options: Panel['options']
   private frame?: number
   private lastIdleFrame?: string
   private idleSince = 0
@@ -40,9 +52,8 @@ export class Menu {
   private pictures = new Pictures()
   private touching = false
   private previewWallpaper = false
-  private hints: ReturnType<typeof drawHome> = []
+  private hints: HintArea[] = []
   private saveTimer?: number
-  private storageKey: string
   private onMini = false
   private originals: Map<string, Game>
 
@@ -52,36 +63,12 @@ export class Menu {
     this.ctx.imageSmoothingEnabled = false
     this.art = art
     this.originals = new Map(games.map(game => [game.code, game]))
-    this.storageKey = 'classic-mini.' + art.model
-    // Match the observed Famicom catalogue order until the user chooses another.
-    let initial: Selection & { history?: History, display?: DisplayMode, language?: Language, toggles?: boolean[],
-      cursors?: Record<string, number> } = { sort: art.model === 'famicom' ? 1 : 0 }
-    try {
-      const saved = localStorage.getItem(this.storageKey)
-      if (saved) initial = { ...initial, ...JSON.parse(saved) }
-    } catch { /* Storage may be disabled in a private tab. */ }
-    art.setLanguage(menuLanguage(art.model, initial.language))
+    const initial = loadMenuState(art.model, games)
+    this.options = initial.options
+    art.setLanguage(initial.language)
     canvas.lang = art.language
-    // Earlier clients stored both consoles' analog setting as 'rf'.
-    if (art.model === 'nes' && (initial.display === 'av' || initial.display === 'rf')) this.options.display = 'av'
-    if (art.model === 'famicom' && initial.display === 'rf') this.options.display = 'rf'
-    if (initial.toggles?.length === 3 && Array.isArray(initial.toggles) &&
-      initial.toggles.every(v => typeof v === 'boolean')) this.options.toggles = initial.toggles
-    const catalogue = games.map(game => {
-      const saved = initial.history?.[game.code]
-      return {
-        ...game,
-        playCount: saved && Number.isSafeInteger(saved.playCount) && saved.playCount > 0 ? saved.playCount : 0,
-        recent: saved && Number.isSafeInteger(saved.recent) && saved.recent > 0 ? saved.recent : 0,
-      }
-    })
-    this.nav = new Navigation(art.model, catalogue, initial, menuLayout(canvas.width, canvas.height))
-    if (initial.cursors) {
-      for (const { code } of games) {
-        const n = initial.cursors[code]
-        if (Number.isInteger(n) && n >= 0 && n < 4) this.nav.panel.cursors[code] = n
-      }
-    }
+    this.nav = new Navigation(art.model, initial.catalogue, initial.selection, menuLayout(canvas.width, canvas.height))
+    this.nav.panel.cursors = initial.cursors
     this.describe()
   }
 
@@ -226,31 +213,25 @@ export class Menu {
   save = () => {
     window.clearTimeout(this.saveTimer)
     this.saveTimer = undefined
-    const { games, offset } = this.nav
-    const history: History = {}
-    for (const { code, playCount, recent } of games) {
-      if (playCount && recent) history[code] = { playCount, recent }
-    }
-    try {
-      const { cursors } = this.nav.panel
-      localStorage.setItem(this.storageKey, JSON.stringify({ code: this.code, offset, history, cursors,
-        ...(this.onMini ? {} : this.settings) }))
-    } catch { /* Keep selection in memory. */ }
+    saveMenuState(this.art.model, this.nav, this.onMini ? undefined : this.settings)
+  }
+
+  private resetNavigation(code?: string) {
+    const { games, sort, offset, layout, panel } = this.nav
+    if (!code || !games.some(game => game.code === code)) code = this.code
+    this.nav = new Navigation(this.art.model, games, { code, sort, offset }, layout)
+    this.nav.panel.cursors = panel.cursors
   }
 
   played(code: string) {
-    const { games, sort, offset } = this.nav
+    const { games, sort } = this.nav
     const game = games.find(item => item.code === code)
     if (!game) return
     game.playCount = (game.playCount ?? 0) + 1
     game.recent = Math.max(...games.map(item => item.recent ?? 0)) + 1
     // focusGame re-sorts when the new scene is shown. Keep the outgoing
     // card in its original position if the core answered during expansion.
-    if (!this.launch && (sort === 2 || sort === 3)) {
-      const { cursors } = this.nav.panel
-      this.nav = new Navigation(this.art.model, games, { code: this.code, sort, offset }, this.nav.layout)
-      this.nav.panel.cursors = cursors
-    }
+    if (!this.launch && (sort === 2 || sort === 3)) this.resetNavigation()
     this.save()
   }
 
@@ -258,12 +239,8 @@ export class Menu {
   focusGame(code?: string) {
     this.wallpaper = undefined
     this.idleSince = performance.now()
-    const { games, sort, offset } = this.nav
-    if (!games.some(game => game.code === code)) code = this.code
     this.panel = this.leavingPanel = undefined
-    const { cursors } = this.nav.panel
-    this.nav = new Navigation(this.art.model, games, { code, sort, offset }, this.nav.layout)
-    this.nav.panel.cursors = cursors
+    this.resetNavigation(code)
     this.describe()
     this.lastIdleFrame = undefined
   }
@@ -290,6 +267,7 @@ export class Menu {
   resize(width: number, height: number) {
     const { canvas } = this.ctx
     if (!width || !height || (canvas.width === width && canvas.height === height)) return false
+    this.finishScroll()
     canvas.width = width
     canvas.height = height
     this.nav.layout = menuLayout(width, height)
@@ -322,8 +300,11 @@ export class Menu {
     const { ctx, art, nav } = this
     const panel = this.panel ?? this.leavingPanel
     if (!panel || panel.transitioning(ms)) {
-      this.hints = drawHome(ctx, art, nav, ms, undefined, this.erasure ? undefined : this.point, nav.slots, scale,
-        this.wallpaper)
+      this.hints = drawHome(ctx, art, nav, ms, {
+        point: this.erasure ? undefined : this.point,
+        launchScale: scale,
+        wallpaper: this.wallpaper,
+      })
       this.erasure?.(ctx, art, ms)
     }
     panel?.draw(ctx, ms, nav.layout.extra)
@@ -333,10 +314,10 @@ export class Menu {
   // settled, redraw only when the authored pointer sprite actually changes.
   private idleFrame(ms: number) {
     const { nav, panel } = this
-    if (this.launch || this.leavingPanel || this.wallpaper) return
+    if (this.launch || this.leavingPanel || this.wallpaper || nav.scroll) return
     if (panel) return panel.idleFrame(ms)
-    if (this.point || ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt) + 300 ||
-        ms < nav.sortAt + 2000) return
+    if (this.point || nav.thumbnailPosition(ms) !== nav.index ||
+        ms < Math.max(nav.topAt, nav.movedAt, nav.focusAt) + 300 || ms < nav.sortAt + 2000) return
     if (nav.focus === 'slots') {
       const slots = nav.panel
       if (slots.mode === 'move' || slots.mode === 'confirm' ||
@@ -358,7 +339,7 @@ export class Menu {
       return
     }
     if (this.panel || this.leavingPanel || this.nav.focus === 'slots' || this.launch ||
-        this.editPending || this.saving || this.touching || this.nav.hasInput) {
+        this.pendingEdit || this.saving || this.touching || this.nav.hasInput) {
       this.idleSince = ms
     } else if (this.art.wallpaper && (this.previewWallpaper || ms - this.idleSince >= idleDelay)) {
       this.previewWallpaper = false
@@ -373,8 +354,12 @@ export class Menu {
       this.lastIdleFrame = undefined
     }
     this.updateWallpaper(ms)
+    if (nav.scroll?.moving) {
+      nav.scroll.tick(ms)
+      if (!nav.scroll.moving) this.finishScroll()
+    }
     if (this.panel) this.panelEffect(this.panel.tick(ms))
-    else if (!this.editPending && !this.wallpaper) this.action(nav.tick(ms), ms)
+    else if (!this.pendingEdit && !this.wallpaper) this.action(nav.tick(ms), ms)
     const idle = this.idleFrame(ms)
     if (idle === undefined || idle !== this.lastIdleFrame) {
       this.lastIdleFrame = idle
@@ -404,58 +389,77 @@ export class Menu {
     this.leavingPanel = undefined
     this.lastIdleFrame = undefined
     sound('click')
-    if (entries(this.art.model)[index][0] === 'manual') this.request({ type: 'manual' })
+    if (topButtons[index].icon === 'manual') this.request({ type: 'manual' })
     else this.panel = new Panel(this.art, this.nav.games, index, now, this.options)
+  }
+
+  private play(command: PlayCommand) {
+    if (this.saving) return
+    this.save()
+    sound('click_game')
+    this.request(command)
+  }
+
+  private editSlot(action: 'lock' | 'moveSlot' | 'delete') {
+    const { nav } = this
+    const slot = action === 'lock' ? nav.slot : nav.panel.source
+    if (slot === undefined) return
+    const entry = nav.slots?.[slot]
+    if (!entry || (action === 'delete' && entry.locked)) return
+    if (action !== 'moveSlot') return this.request({ type: action, slot, id: entry.id })
+
+    const dest = nav.slot
+    if (dest < 0 || dest > 3 || dest === slot) return
+    this.request({ type: 'move', slot, id: entry.id, dest, other: nav.slots?.[dest]?.id ?? '-' })
+  }
+
+  private selectionChanged(sorted: boolean) {
+    this.describe()
+    if (sorted) this.request({ type: 'settings' })
+    this.request({ type: 'slots' })
+    window.clearTimeout(this.saveTimer)
+    this.saveTimer = window.setTimeout(this.save, 350)
   }
 
   private action(action: Action, now: number) {
     if (!action) return
-    if (this.saving && (action === 'launch' || action === 'resume')) return
-    const { nav } = this
     this.lastIdleFrame = undefined
-    if (action === 'open') {
-      this.openEntry(nav.top, now)
-    } else if (action === 'verifyHold') {
-      this.request({ type: 'slots', verifyHold: true })
-    } else if (action === 'save' || action === 'resume') {
-      const entry = nav.slots?.[nav.slot]
-      if (entry === undefined || (action === 'resume' ? !entry : !this.activePoint || entry?.locked)) return
-      if (action === 'resume') {
-        this.save()
-        sound('click_game')
+    const { nav } = this
+    switch (action) {
+      case 'open': return this.openEntry(nav.top, now)
+      case 'verifyHold': return this.request({ type: 'slots', verifyHold: true })
+      case 'save': {
+        const entry = nav.slots?.[nav.slot]
+        // A null slot is empty. Undefined means we still need its revision.
+        if (entry === undefined || !this.activePoint || entry?.locked) return
+        return this.request({ type: 'save', slot: nav.slot, id: entry?.id ?? '-' })
       }
-      this.request({ type: action, slot: nav.slot, id: entry?.id ?? '-' })
-    } else if (action === 'lock' || action === 'moveSlot' || action === 'delete') {
-      const slot = action === 'lock' ? nav.slot : nav.panel.source
-      if (slot === undefined) return
-      const entry = nav.slots?.[slot]
-      if (!entry || (action === 'delete' && entry.locked)) return
-      if (action === 'moveSlot') {
-        const dest = nav.slot
-        if (dest < 0 || dest > 3 || dest === slot) return
-        this.request({ type: 'move', slot, id: entry.id, dest, other: nav.slots?.[dest]?.id ?? '-' })
-      } else this.request({ type: action, slot, id: entry.id })
-    } else if (action === 'launch' || action === 'resumePoint') {
-      if (action === 'resumePoint' && !this.activePoint) return
-      this.save()
-      sound('click_game')
-      this.request({ type: action })
-    } else if (action === 'empty') {
-      sound('ng')
-    } else if (action === 'bounce') {
-      sound('bounce', nav.panel.mode === 'floating' ? 100 : 0)
-    } else {
-      if (nav.focus === 'games' && (action === 'move' || action === 'sort')) {
-        this.describe()
-        if (action === 'sort') this.request({ type: 'settings' })
-        this.request({ type: 'slots' })
-        window.clearTimeout(this.saveTimer)
-        this.saveTimer = window.setTimeout(this.save, 350)
+      case 'lock':
+      case 'moveSlot':
+      case 'delete': return this.editSlot(action)
+      case 'resume': {
+        const entry = nav.slots?.[nav.slot]
+        if (entry) this.play({ type: 'resume', slot: nav.slot, id: entry.id })
+        return
       }
-      if (action === 'slots' && !nav.slots) this.request({ type: 'slots' })
-      sound(action === 'back' || action === 'cancel' ? 'cancel' :
-        action === 'push' ? action :
-        action === 'sort' || action === 'slots' || action === 'click' ? 'click' : 'cursor')
+      case 'resumePoint':
+        if (this.activePoint) this.play({ type: action })
+        return
+      case 'launch': return this.play({ type: action })
+      case 'move':
+      case 'sort':
+        if (nav.focus === 'games') this.selectionChanged(action === 'sort')
+        return sound(action === 'sort' ? 'click' : 'cursor')
+      case 'slots':
+        if (!nav.slots) this.request({ type: 'slots' })
+        return sound('click')
+      case 'back':
+      case 'cancel': return sound('cancel')
+      case 'click':
+      case 'push': return sound(action)
+      case 'top': return sound('cursor')
+      case 'empty': return sound('ng')
+      case 'bounce': return sound('bounce', nav.panel.mode === 'floating' ? 100 : 0)
     }
   }
 
@@ -481,12 +485,13 @@ export class Menu {
 
   input(button: string, down: boolean, player = 1) {
     const now = performance.now()
+    if (down) this.finishScroll()
     this.idleSince = now
     if (this.wallpaper) {
       if (down) this.wallpaper.wake(now)
       return
     }
-    if (this.editPending && down) return
+    if (this.pendingEdit && down) return
     if (this.saving && down && this.nav.focus === 'slots' && !['B', '↑', '←', '→'].includes(button)) return
     if (this.panel) {
       this.lastIdleFrame = undefined
@@ -515,19 +520,21 @@ export class Menu {
 
   // Capture an overwrite from pointerdown. Its pointerup must never become
   // a second tap (possibly a resume if the server already confirmed it).
-  beginTouch(x: number, y: number) {
+  beginTouch(x: number, y: number, time: number) {
     this.touching = true
     this.idleSince = performance.now()
     if (this.wallpaper) {
       this.wallpaper.wake(this.idleSince)
       return true
     }
-    if (this.editPending) return true
+    if (this.pendingEdit) return true
     if (this.panel?.beginTouch(x, y, this.nav.layout.extra)) {
       this.input('A', true, 4)
       return true
     }
     const { nav } = this
+    // Freeze the last painted frame for hit testing or another drag.
+    if (nav.scroll) nav.scroll = new CarouselScroll(nav.scroll.position, time)
     if (nav.focus !== 'slots') return false
     const target = slotTarget(nav, x, y, this.hints)
     if (typeof target !== 'number') return false
@@ -544,8 +551,35 @@ export class Menu {
     this.idleSince = performance.now()
   }
 
+  startCarousel(y: number, time: number) {
+    const { nav, panel } = this
+    if (panel || nav.focus === 'slots' || nav.hasInput ||
+        y <= 102 + nav.layout.headerInset || y > nav.layout.thumbBottom) return false
+    if (nav.focus === 'top') this.press('B')
+    nav.scroll ??= new CarouselScroll(nav.position(performance.now()), time)
+    return true
+  }
+
+  dragCarousel(dx: number, time: number) {
+    this.nav.scroll?.drag(-dx / this.nav.layout.stride, time)
+  }
+
+  releaseCarousel() {
+    const { scroll } = this.nav
+    if (!scroll) return
+    scroll.release(performance.now(), !!motionEnabled())
+    if (!scroll.moving) this.finishScroll()
+  }
+
+  finishScroll(index?: number) {
+    if (!this.nav.scroll && index === undefined) return
+    this.lastIdleFrame = undefined
+    const now = performance.now()
+    this.action(this.nav.selectGame(index, now), now)
+  }
+
   tap(x: number, y: number) {
-    if (this.editPending) return
+    if (this.pendingEdit) return
     const { nav, panel } = this
     const ms = performance.now()
     if (panel) {
@@ -563,10 +597,23 @@ export class Menu {
       return
     }
     if (this.point && pointHit(x, y - nav.layout.extra - nav.layout.pointOffset, !!this.activePoint)) {
+      this.finishScroll()
       if (nav.focus === 'top') this.press('B')
       this.press(this.activePoint ? '↓' : 'B')
       return
     }
+    // Hit-test the painted row before snapping a stopped glide. Braking
+    // and returning from the toolbar both select without launching.
+    const index = carouselHit(this.art, nav, ms, x, y)
+    if (index !== undefined) {
+      const launch = !nav.scroll && nav.focus === 'games' && index === nav.index &&
+        y < nav.layout.cardY + nav.layout.cardHeight / 2
+      if (nav.focus === 'top') this.press('B')
+      if (launch) this.press('A')
+      else this.finishScroll(index)
+      return
+    }
+    this.finishScroll()
     if (y >= nav.layout.hintsY - 32 && y < nav.layout.hintsY + 24) {
       const i = this.hints.findIndex(hint => x >= hint.start - 10 && x <= hint.end + 10)
       if (i !== -1) this.press((nav.focus === 'top' ? ['↓', '→', 'B', 'A'] : ['↑', '↓', 'SELECT', 'START'])[i])
@@ -575,25 +622,20 @@ export class Menu {
     if (y <= 102 + nav.layout.headerInset) {
       const i = Math.floor((x - 640) / 96 + nav.topCount / 2)
       if (i < 0 || i >= nav.topCount) return
-      if (entries(this.art.model)[i][0] === 'manual' || (nav.focus === 'top' && nav.top === i)) {
-        return this.openEntry(i, ms)
-      }
-      if (nav.focus === 'games') this.press('↑')
-      this.action(nav.selectTop(i, ms), ms)
-      return
+      if (nav.focus === 'top') nav.selectTop(i, ms)
+      return this.openEntry(i, ms)
     }
     if (nav.focus === 'top') this.press('B')
-    const index = carouselHit(this.art, nav, ms, x, y)
-    if (index === undefined) return
-    if (index === nav.index && y < nav.layout.cardY + nav.layout.cardHeight / 2) this.press('A')
-    else this.action(nav.moveTo(index, ms), ms)
   }
 
-  swipe(dx: number, dy: number) {
-    this.press(Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? '→' : '←') : (dy < 0 ? '↑' : '↓'))
+  swipe(axis: 'horizontal' | 'vertical', delta: number) {
+    this.finishScroll()
+    if (Math.abs(delta) <= 40) return
+    this.press(axis === 'horizontal' ? (delta < 0 ? '→' : '←') : (delta < 0 ? '↑' : '↓'))
   }
 
   release() {
+    this.nav.scroll = undefined
     this.endTouch()
     this.lastIdleFrame = undefined
     this.nav.release()

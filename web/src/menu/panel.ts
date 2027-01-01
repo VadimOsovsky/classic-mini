@@ -1,5 +1,5 @@
 import type { Art, Game, Language } from './types.ts'
-import { box, entries, help, local } from './home.ts'
+import { box, help, local, topButtons, type HintArea } from './hud.ts'
 import { displayNames, languageChoices, languageName, regionLabels, regions, type Region } from './language.ts'
 import { Notices } from './notices.ts'
 import { duration, enter, exit, motionEnabled } from './motion.ts'
@@ -34,7 +34,7 @@ export class Panel {
   private readonly languages?: readonly Language[]
   readonly start: number
   readonly options: { display: DisplayMode, toggles: boolean[], region?: Region }
-  private hints: ReturnType<typeof help> = []
+  private hints: HintArea[] = []
   private notices?: Notices
   private leaving?: number
   private confirmedAt = -Infinity
@@ -47,7 +47,7 @@ export class Panel {
     this.art = art
     this.start = start
     this.options = options
-    const [icon, , english] = entries(art.model)[top]
+    const { icon, english } = topButtons[top]
     this.icon = icon
     this.fallbackTitle = english
     if (icon === 'btn_display') this.index = Math.max(0, video.findIndex(item => item.mode[art.model] === options.display))
@@ -347,7 +347,7 @@ export class Panel {
   }
 
   draw(ctx: Context, ms: number, extra = 0) {
-    const { art, icon, start, leaving } = this
+    const { icon, start, leaving } = this
     const progress = leaving === undefined ? enter(ms - start) : enter(leaving - start) * (1 - exit(ms - leaving))
     if (progress <= 0) return
     ctx.save()

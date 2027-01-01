@@ -1,7 +1,10 @@
 import type { Game, Model } from './types.ts'
 import type { Slots } from './suspend.ts'
-import { SlotPanel, type SlotAction } from './slots.ts'
+import { slotMask, SlotPanel, type SlotAction } from './slots.ts'
 import { menuLayout } from './layout.ts'
+import { topButtons, topX } from './hud.ts'
+import type { CarouselScroll } from './carouselScroll.ts'
+import { motionEnabled } from './motion.ts'
 
 export type Focus = 'games' | 'top' | 'slots'
 export type Action = 'move' | 'sort' | 'top' | 'slots' | 'back' | 'launch' | 'open' | SlotAction
@@ -18,7 +21,7 @@ const horizontal = {
   slots: { delay: 500, rate: 200 },
 }
 const clip = 1.5
-export const topX = (i: number, count: number) => 640 + (i - (count - 1) / 2) * 96
+const clampOffset = (offset: number) => Math.max(-clip, Math.min(clip, offset))
 const wrap = (index: number, size: number) => ((index % size) + size) % size
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const players = (game: Game) => Math.min(2, Math.floor(game.players))
@@ -46,9 +49,10 @@ const sortRules: ((a: Game, b: Game) => number)[] = [
 export class Navigation {
   layout: ReturnType<typeof menuLayout>
   readonly games: Game[]
-  readonly topCount = 5
+  readonly topCount = topButtons.length
   private readonly headerBaseY: number
   index: number
+  scroll?: CarouselScroll
   previousIndex = -1
   offset: number
   sort: number
@@ -70,6 +74,7 @@ export class Navigation {
   duration = 0
 
   private from: number
+  private thumbnails?: { from: number, at: number }
   private cursorFrom: { x: number, y: number, width: number, height: number }
   private cursorAt = -Infinity
   private headerFrom = 0
@@ -106,6 +111,8 @@ export class Navigation {
   }
 
   refreshTitles() {
+    this.scroll = undefined
+    this.thumbnails = undefined
     const game = this.games[this.index]
     this.reorder()
     this.index = this.games.indexOf(game)
@@ -117,9 +124,36 @@ export class Navigation {
   // Fractional index at screen centre. The cards move only after focus has
   // crossed the four inner positions. The outer cards loop around the list.
   position(now: number): number {
+    if (this.scroll) return this.scroll.position
     const end = this.index - this.offset
     if (!this.duration || now >= this.movedAt + this.duration) return end
     return this.from + (end - this.from) * Math.max(0, now - this.movedAt) / this.duration
+  }
+
+  // Preview the nearest card without changing which game owns the loaded slots.
+  get highlighted() {
+    return this.scroll ? wrap(Math.round(this.scroll.position + this.offset), this.games.length) : this.index
+  }
+
+  // The strip has ends, unlike the looping row. Follow fractional drags
+  // directly and never sweep the entire catalogue on a wrap.
+  thumbnailPosition(now: number) {
+    if (this.scroll) {
+      const position = this.scroll.position + this.offset
+      const fraction = position - Math.round(position)
+      return Math.max(0, Math.min(this.games.length - 1, this.highlighted + fraction))
+    }
+    if (!this.thumbnails) return this.index
+    const { from, at } = this.thumbnails
+    const t = Math.max(0, (now - at) / 160)
+    return t >= 1 ? this.index : mix(from, this.index, 1 - (1 - t) ** 2)
+  }
+
+  private thumbnailMotion(next: number, now: number) {
+    const from = this.thumbnailPosition(now)
+    if (from !== next && Math.abs(next - from) <= this.games.length / 2 && motionEnabled()) {
+      return { from, at: now }
+    }
   }
 
   // The card row and title rise linearly. The panel itself uses a different
@@ -184,7 +218,7 @@ export class Navigation {
     const t = outExpo(Math.max(0, (now - this.cursorAt) / 300))
     const from = this.cursorFrom
     const { stride, cardY, cardWidth, cardHeight, cardLift } = this.layout
-    const x = top ? topX(this.top, this.topCount) : 640 + this.offset * stride
+    const x = top ? topX(this.top) : 640 + this.offset * stride
     const y = top ? this.headerY(now) : cardY - cardLift * this.lift(now)
     const width = top ? 96 : cardWidth, height = top ? 70 : cardHeight
     if (t >= 1 || this.focus === 'slots') return { x, y, width, height }
@@ -211,20 +245,36 @@ export class Navigation {
     return fade ? mix(fade.from, fade.to, progress(now - fade.at)) : Number(index === this.index)
   }
 
+  private distanceTo(index: number, from: number) {
+    const size = this.games.length
+    let delta = wrap(index, size) - from
+    if (Math.abs(delta) > size / 2) delta -= Math.sign(delta) * size
+    if (Math.abs(delta) === size / 2) delta = Math.sign(index - from) * Math.abs(delta)
+    return delta
+  }
+
+  selectGame(index = this.highlighted, now = performance.now()): Action {
+    if (this.focus !== 'games') return
+    const changed = index !== this.index
+    const offset = clampOffset(this.offset + this.distanceTo(index, this.highlighted))
+    const motion = this.thumbnailMotion(index, now)
+    this.jumpTo(index, offset)
+    this.thumbnails = motion
+    if (changed) return 'move'
+  }
+
   moveTo(index: number, now: number, repeating = false): Action {
     if (this.focus !== 'games' || !Number.isInteger(index)) return
-    const size = this.games.length
-    const next = wrap(index, size)
+    const next = wrap(index, this.games.length)
     if (next === this.index) return
-    let delta = next - this.index
-    if (Math.abs(delta) > size / 2) delta -= Math.sign(delta) * size
-    if (Math.abs(delta) === size / 2) delta = Math.sign(index - this.index) * Math.abs(delta)
+    const delta = this.distanceTo(index, this.index)
+    this.thumbnails = this.thumbnailMotion(next, now)
     // On wrap, translate both ends of the in-flight tween by one list length.
     this.from = this.position(now) + (next - this.index - delta)
     this.startCursor(now)
     this.cards.set(this.index, { at: now, from: this.cardAlpha(this.index, now), to: 0 })
     this.cards.set(next, { at: now, from: this.cardAlpha(next, now), to: 1 })
-    this.offset = Math.max(-clip, Math.min(clip, this.offset + delta))
+    this.offset = clampOffset(this.offset + delta)
     this.previousIndex = this.index
     this.index = next
     this.movedAt = now
@@ -242,11 +292,13 @@ export class Navigation {
   }
 
   // setSort and Cancel (return to the temporary point) both set noScroll.
-  private jumpTo(index: number) {
+  private jumpTo(index: number, offset = -clip) {
+    this.scroll = undefined
+    this.thumbnails = undefined
     this.index = index
     this.previousIndex = -1
-    this.offset = -clip
-    this.from = index + clip
+    this.offset = offset
+    this.from = index - offset
     this.cursorAt = -Infinity
     this.cards.clear()
     this.direction = this.duration = 0
@@ -259,7 +311,7 @@ export class Navigation {
     this.slideFrom = this.slide(now)
     this.headerFrom = this.header(now)
     if (focus === 'slots') this.panel.enter(now)
-    if (this.focus === 'slots') this.panel.leave(now)
+    if (this.focus === 'slots') this.panel.release()
     if (this.focus === 'top' || focus === 'top') this.animateButton(this.top, focus === 'top', now)
     this.previousFocus = this.focus
     this.focus = focus
@@ -271,7 +323,11 @@ export class Navigation {
 
   // Undefined means the server has not yet told us which positions are free.
   setSlots(slots: Slots | undefined, hasPoint: boolean) {
-    this.panel.setSlots(slots, hasPoint, this.focus === 'slots', this.games[this.index].code)
+    // A drag may highlight a neighbour before the selection changes.
+    // Record the snapshot on its owner, independently of the next paint.
+    const game = this.games[this.index]
+    if (slots && !this.panel.preview) game.saveMask = slotMask(slots)
+    this.panel.setSlots(slots, hasPoint, this.focus === 'slots', game.code)
   }
 
   selectSlot(slot: number, now: number): Action {

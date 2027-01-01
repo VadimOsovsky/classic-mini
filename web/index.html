@@ -39,6 +39,10 @@
         image-rendering: crisp-edges;
       }
       main { font-size: clamp(18px, 2.4vw, 32px); color: #aaa; text-align: center; }
+      main[data-error] {
+        position: fixed; bottom: 15%; z-index: 1;
+        background: #000e; color: #fff; padding: .5em 1em; pointer-events: none;
+      }
       body > canvas, main img {
         width: min(100vw, 177.77778vh); width: min(100vw, 177.77778dvh);
         width: min(100cqw, 100cqh * 16 / 9);
@@ -103,7 +107,7 @@
         @keyframes disk-in { from { clip-path: inset(25% 35%); } to { clip-path: inset(0); } }
         #reset:disabled img { animation: waiting 600ms ease-in-out 200ms infinite alternate; }
         @keyframes waiting { to { translate: -12% 0; } }
-        main:not([hidden])[style] { animation: notice 2s ease-in-out both; }
+        main:not([hidden])[data-error] { animation: notice 2s ease-in-out both; }
         @keyframes notice {
           0%, 100% { clip-path: inset(50% 0); }
           8%, 92% { clip-path: inset(0); }

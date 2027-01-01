@@ -156,10 +156,6 @@ export class SlotPanel {
     this.focus(true, isSlot(index) ? index : 0)
   }
 
-  leave(_now: number) {
-    this.release()
-  }
-
   release() {
     this.holding = undefined
     this.holdProgress = 0
